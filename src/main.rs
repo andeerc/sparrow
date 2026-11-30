@@ -752,29 +752,6 @@ fn address_with_port(address: &str, port: u16) -> anyhow::Result<String> {
     Ok(format!("{host}:{port}"))
 }
 
-#[cfg(test)]
-mod cluster_address_tests {
-    use super::address_with_port;
-
-    #[test]
-    fn address_with_port_supports_hostnames_and_ipv6() {
-        assert_eq!(
-            address_with_port("worker-1:7443", 7444).unwrap(),
-            "worker-1:7444"
-        );
-        assert_eq!(
-            address_with_port("[2001:db8::1]:7443", 7444).unwrap(),
-            "[2001:db8::1]:7444"
-        );
-    }
-
-    #[test]
-    fn address_with_port_rejects_invalid_addresses() {
-        assert!(address_with_port("worker-1", 7444).is_err());
-        assert!(address_with_port("worker-1:invalid", 7444).is_err());
-    }
-}
-
 // ── Cluster Handler ──
 
 #[allow(clippy::too_many_arguments)]
@@ -2388,4 +2365,27 @@ fn print_table(headers: &[&str], rows: Vec<Vec<String>>) {
         println!("│{}│", render(row, |_| '<'));
     }
     println!("{bot}");
+}
+
+#[cfg(test)]
+mod cluster_address_tests {
+    use super::address_with_port;
+
+    #[test]
+    fn address_with_port_supports_hostnames_and_ipv6() {
+        assert_eq!(
+            address_with_port("worker-1:7443", 7444).unwrap(),
+            "worker-1:7444"
+        );
+        assert_eq!(
+            address_with_port("[2001:db8::1]:7443", 7444).unwrap(),
+            "[2001:db8::1]:7444"
+        );
+    }
+
+    #[test]
+    fn address_with_port_rejects_invalid_addresses() {
+        assert!(address_with_port("worker-1", 7444).is_err());
+        assert!(address_with_port("worker-1:invalid", 7444).is_err());
+    }
 }

@@ -93,3 +93,13 @@ cargo run -- --help
 # Documentação
 cargo doc --open
 ```
+
+## Próximos marcos técnicos
+
+1. **Consolidar a camada MCP e a integração com IA:** fornecer guias operacionais
+   descobríveis, ferramentas de saúde/placements/logs e prompts/resources para
+   agentes operarem o Sparrow com contexto verificável.
+2. **Validar rede overlay multi-host:** após a consolidação de MCP e IA, retomar
+   os testes de comunicação entre hosts com VXLAN ou WireGuard, DNS interno e
+   descoberta de serviços. Esses testes ficam arquivados como o próximo marco
+   técnico; a rede overlay ainda não deve ser considerada validada em produção.

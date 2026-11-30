@@ -270,6 +270,24 @@ impl RaftCluster {
         }
     }
 
+    /// Return the node IDs currently present in the committed Raft membership.
+    pub async fn known_node_ids(&self) -> Vec<u64> {
+        let guard = self.raft.read().await;
+        let Some(raft) = guard.as_ref() else {
+            return Vec::new();
+        };
+        let metrics_rx = raft.metrics();
+        let metrics = metrics_rx.borrow_watched();
+        let mut ids: Vec<u64> = metrics
+            .membership_config
+            .membership()
+            .nodes()
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Return members that have acknowledged the leader recently. The local
     /// node remains eligible while it is running; remote peers require a fresh
     /// Raft heartbeat (30 seconds).

@@ -4,6 +4,7 @@ use sparrow_proto::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedContainer {
+    pub id: String,
     pub name: String,
     pub service_id: String,
     pub replica_seq: u32,
@@ -304,7 +305,7 @@ impl PodmanRuntime {
                 "--filter",
                 node_label.as_str(),
                 "--format",
-                "{{.Names}}\t{{index .Labels \"sparrow.service-id\"}}\t{{index .Labels \"sparrow.replica\"}}\t{{.Image}}\t{{.Status}}",
+                "{{.ID}}\t{{.Names}}\t{{index .Labels \"sparrow.service-id\"}}\t{{index .Labels \"sparrow.replica\"}}\t{{.Image}}\t{{.Status}}",
             ])
             .output()
             .await?;
@@ -382,16 +383,18 @@ fn parse_managed_containers(output: &str) -> Vec<ManagedContainer> {
         .lines()
         .filter_map(|line| {
             let parts: Vec<_> = line.split('\t').collect();
-            if parts.len() < 5 || parts[0].is_empty() || parts[1].is_empty() {
+            if parts.len() < 6 || parts[0].is_empty() || parts[1].is_empty() || parts[2].is_empty()
+            {
                 return None;
             }
-            let replica_seq = parts[2].parse().ok()?;
+            let replica_seq = parts[3].parse().ok()?;
             Some(ManagedContainer {
-                name: parts[0].to_string(),
-                service_id: parts[1].to_string(),
+                id: parts[0].to_string(),
+                name: parts[1].to_string(),
+                service_id: parts[2].to_string(),
                 replica_seq,
-                image: parts[3].to_string(),
-                running: parts[4].starts_with("Up"),
+                image: parts[4].to_string(),
+                running: parts[5].starts_with("Up"),
             })
         })
         .collect()
@@ -467,13 +470,14 @@ mod label_tests {
     #[test]
     fn parses_managed_container_rows_from_podman_output() {
         let output = concat!(
-            "demo_web-1\tsvc_cc9cdc95\t1\tdocker.io/library/nginx:alpine\tUp About a minute ago\n",
-            "demo_web-2\tsvc_cc9cdc95\t2\tdocker.io/library/nginx:alpine\tExited (137) 2 seconds ago\n"
+            "abcd1234\tdemo_web-1\tsvc_cc9cdc95\t1\tdocker.io/library/nginx:alpine\tUp About a minute ago\n",
+            "efgh5678\tdemo_web-2\tsvc_cc9cdc95\t2\tdocker.io/library/nginx:alpine\tExited (137) 2 seconds ago\n"
         );
 
         let containers = parse_managed_containers(output);
 
         assert_eq!(containers.len(), 2);
+        assert_eq!(containers[0].id, "abcd1234");
         assert_eq!(containers[0].name, "demo_web-1");
         assert_eq!(containers[0].service_id, "svc_cc9cdc95");
         assert_eq!(containers[0].replica_seq, 1);
@@ -487,14 +491,15 @@ mod label_tests {
     fn skips_incomplete_managed_container_rows() {
         let output = concat!(
             "\n",
-            "incomplete\t\t1\tnginx\tUp\n",
-            "valid\tsvc-1\t1\tnginx\tUp 5 seconds\n"
+            "incomplete\tbad\t\t1\tnginx\tUp\n",
+            "abcd1234\tvalid\tsvc-1\t1\tnginx\tUp 5 seconds\n"
         );
 
         let containers = parse_managed_containers(output);
 
         assert_eq!(containers.len(), 1);
         assert_eq!(containers[0].name, "valid");
+        assert_eq!(containers[0].id, "abcd1234");
     }
 
     #[test]

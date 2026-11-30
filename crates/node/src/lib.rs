@@ -302,6 +302,7 @@ mod tests {
             self.containers.lock().unwrap().insert(
                 name.clone(),
                 ManagedContainer {
+                    id: name.clone(),
                     name,
                     service_id: service.id.clone(),
                     replica_seq: seq,

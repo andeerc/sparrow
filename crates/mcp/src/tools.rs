@@ -3,6 +3,7 @@ use sparrow_core::crypto;
 use sparrow_core::deploy::DeployManifest;
 use sparrow_core::state::StateStore;
 use sparrow_podman::PodmanRuntime;
+use sparrow_proto::TaskPlacement;
 use sparrow_proto::{
     AutoscalingConfig, EnvVar, PortMapping, Protocol, RestartPolicy, ServiceSpec, VolumeMount,
 };
@@ -27,7 +28,10 @@ pub async fn handle_tool_call(
         "list_nodes" => list_nodes(app).await,
         "scale_service" => scale_service(params, store, app).await,
         "cluster_status" => cluster_status(store, app).await,
-        "service_logs" => service_logs(params, store, podman).await,
+        "sparrow_get_guide" => get_guide(params),
+        "sparrow_cluster_health" => cluster_health(store, app, podman).await,
+        "sparrow_inspect_placements" => inspect_placements(params, store, app, podman).await,
+        "service_logs" | "sparrow_service_logs" => service_logs(params, store, podman).await,
         "deploy_service" => deploy_service(params, store, app).await,
         "deploy_compose" => deploy_compose(params, store, app).await,
         "remove_service" => remove_service(params, store, app, podman).await,
@@ -88,6 +92,11 @@ async fn service_logs(
         .and_then(|v| v.as_u64())
         .unwrap_or(50)
         .min(u64::from(MAX_LOG_TAIL)) as u32;
+    let replica = params
+        .get("replica")
+        .or_else(|| params.get("replica_seq"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
     // Resolve id-or-name to the service first: containers are named
     // `{service}-{seq}` (`web-1`), never the bare service name, so passing
     // the service name straight to `podman logs` always misses.
@@ -98,7 +107,11 @@ async fn service_logs(
     };
     // Same aggregation as GET /api/v1/services/{id}/logs: one `podman logs`
     // per live replica, tagged with its container name.
-    let containers = podman.list_containers(&svc.name).await.unwrap_or_default();
+    let mut containers = podman.list_containers(&svc.name).await.unwrap_or_default();
+    if let Some(replica) = replica {
+        let suffix = format!("-{replica}");
+        containers.retain(|container| container.name.ends_with(&suffix));
+    }
     let mut entries: Vec<serde_json::Value> = vec![];
     let mut truncated = false;
     for c in &containers {
@@ -126,6 +139,172 @@ async fn service_logs(
         "tail": tail,
         "truncated": truncated,
         "logs": entries,
+    }))
+}
+
+fn get_guide(params: &serde_json::Value) -> serde_json::Value {
+    let topic = params.get("topic").and_then(|value| value.as_str());
+    match super::guide::get_guide(topic) {
+        Ok((topic, guide)) => result_ok(&serde_json::json!({
+            "topic": topic,
+            "available_topics": super::guide::GUIDE_TOPICS,
+            "guide": guide,
+        })),
+        Err(error) => result_error(&error),
+    }
+}
+
+async fn cluster_health(
+    store: &StateStore,
+    app: &SharedAppState,
+    podman: &PodmanRuntime,
+) -> serde_json::Value {
+    let raft = app.raft_cluster.read().await;
+    let (clustered, leader, local_node_id, known_nodes, healthy_nodes) = match raft.as_ref() {
+        Some(cluster) => (
+            true,
+            cluster.current_leader().await,
+            Some(cluster.node_id),
+            cluster.known_node_ids().await,
+            cluster.healthy_node_ids().await,
+        ),
+        None => (false, None, None, Vec::new(), Vec::new()),
+    };
+    drop(raft);
+
+    let services = match store.list_services() {
+        Ok(services) => services,
+        Err(error) => return result_error(&format!("Failed to list services: {error}")),
+    };
+    let placements = match store.list_task_placements() {
+        Ok(placements) => placements,
+        Err(error) => return result_error(&format!("Failed to list placements: {error}")),
+    };
+    let managed = match local_node_id {
+        Some(node_id) => podman.list_managed_containers(node_id).await,
+        None => Ok(Vec::new()),
+    };
+    let runtime_observed = managed.is_ok();
+    let managed = managed.unwrap_or_default();
+    let active_replicas = placements
+        .iter()
+        .filter(|placement| {
+            managed.iter().any(|container| {
+                container.service_id == placement.service_id
+                    && container.replica_seq == placement.replica_seq
+                    && container.running
+            })
+        })
+        .count();
+    let desired_replicas: u64 = services
+        .iter()
+        .map(|service| u64::from(service.desired_replicas))
+        .sum();
+    let placed_replicas = placements.len();
+    let mut alerts = Vec::new();
+    if known_nodes.iter().any(|node| !healthy_nodes.contains(node)) {
+        alerts.push("One or more Raft members are currently unhealthy".to_string());
+    }
+    if placed_replicas != desired_replicas as usize {
+        alerts.push(format!(
+            "Placement drift: {placed_replicas} replicas placed for {desired_replicas} desired"
+        ));
+    }
+    let local_placements = placements
+        .iter()
+        .filter(|placement| Some(placement.node_id) == local_node_id)
+        .count();
+    if runtime_observed && active_replicas < local_placements {
+        alerts.push(format!(
+            "Local runtime drift: {active_replicas} of {local_placements} local placements observed running"
+        ));
+    }
+    result_ok(&serde_json::json!({
+        "clustered": clustered,
+        "leader_id": leader,
+        "local_node_id": local_node_id,
+        "known_nodes": known_nodes,
+        "healthy_nodes": healthy_nodes,
+        "services_registered": services.len(),
+        "desired_replicas": desired_replicas,
+        "placed_replicas": placed_replicas,
+        "active_replicas_observed_locally": active_replicas,
+        "local_placements": local_placements,
+        "runtime_observation_available": runtime_observed,
+        "alerts": alerts,
+        "observation_note": "Podman observations are local to this node; remote placements are not asserted active or stopped.",
+    }))
+}
+
+async fn inspect_placements(
+    params: &serde_json::Value,
+    store: &StateStore,
+    app: &SharedAppState,
+    podman: &PodmanRuntime,
+) -> serde_json::Value {
+    let filter = params
+        .get("name")
+        .or_else(|| params.get("service"))
+        .and_then(|value| value.as_str());
+    let services = match store.list_services() {
+        Ok(services) => services,
+        Err(error) => return result_error(&format!("Failed to list services: {error}")),
+    };
+    let placements = match store.list_task_placements() {
+        Ok(placements) => placements,
+        Err(error) => return result_error(&format!("Failed to list placements: {error}")),
+    };
+    let raft = app.raft_cluster.read().await;
+    let local_node_id = raft.as_ref().map(|cluster| cluster.node_id);
+    drop(raft);
+    let observed = match local_node_id {
+        Some(node_id) => podman.list_managed_containers(node_id).await,
+        None => Ok(Vec::new()),
+    };
+    let observation_available = observed.is_ok();
+    let containers = observed.unwrap_or_default();
+    let service_by_id: std::collections::HashMap<_, _> = services
+        .iter()
+        .map(|service| (service.id.as_str(), service))
+        .collect();
+    let entries: Vec<_> = placements
+        .iter()
+        .filter_map(|placement: &TaskPlacement| {
+            let service = service_by_id.get(placement.service_id.as_str())?;
+            if filter.is_some_and(|filter| filter != service.id && filter != service.name) {
+                return None;
+            }
+            let local = local_node_id == Some(placement.node_id);
+            let container = if local {
+                containers.iter().find(|container| {
+                    container.service_id == placement.service_id
+                        && container.replica_seq == placement.replica_seq
+                })
+            } else {
+                None
+            };
+            let status = match (local, observation_available, container) {
+                (false, _, _) | (true, false, _) => "unobserved",
+                (true, true, Some(container)) if container.running => "running",
+                (true, true, Some(_)) => "stopped",
+                (true, true, None) => "missing",
+            };
+            Some(serde_json::json!({
+                "service_id": placement.service_id,
+                "service": service.name,
+                "replica": placement.replica_seq,
+                "node_id": placement.node_id,
+                "container_id": container.map(|c| c.id.as_str()),
+                "container_name": container.map(|c| c.name.as_str()),
+                "image": container.map(|c| c.image.as_str()).unwrap_or(&service.image),
+                "status": status,
+            }))
+        })
+        .collect();
+    result_ok(&serde_json::json!({
+        "local_node_id": local_node_id,
+        "runtime_observation_available": observation_available,
+        "placements": entries,
     }))
 }
 
@@ -1157,6 +1336,103 @@ mod tests {
         let result = result_error("something bad");
         assert!(result["isError"].as_bool().unwrap());
         assert_eq!(result["content"][0]["text"], "something bad");
+    }
+
+    #[test]
+    fn guide_tool_returns_summary_and_all_supported_topics() {
+        let (store, podman) = test_store();
+        let app = test_app();
+        let summary = call(
+            "sparrow_get_guide",
+            &serde_json::json!({}),
+            &store,
+            &app,
+            &podman,
+        );
+        assert!(!is_error(&summary));
+        assert!(text(&summary).contains("manifest_syntax"));
+        for topic in super::super::guide::GUIDE_TOPICS {
+            let result = call(
+                "sparrow_get_guide",
+                &serde_json::json!({"topic": topic}),
+                &store,
+                &app,
+                &podman,
+            );
+            assert!(!is_error(&result), "topic {topic}: {}", text(&result));
+            assert!(text(&result).contains(topic));
+            assert!(text(&result).contains("guide"));
+        }
+        let invalid = call(
+            "sparrow_get_guide",
+            &serde_json::json!({"topic":"unknown"}),
+            &store,
+            &app,
+            &podman,
+        );
+        assert!(is_error(&invalid));
+    }
+
+    #[test]
+    fn cluster_health_serializes_counts_and_alerts() {
+        let (store, podman) = test_store();
+        let app = test_app();
+        let mut spec = ServiceSpec::new("web", "nginx:alpine");
+        spec.desired_replicas = 2;
+        store.upsert_service(&spec).unwrap();
+        store
+            .replace_task_placements(&[TaskPlacement {
+                service_id: spec.id.clone(),
+                replica_seq: 1,
+                node_id: 1,
+            }])
+            .unwrap();
+
+        let result = call(
+            "sparrow_cluster_health",
+            &serde_json::json!({}),
+            &store,
+            &app,
+            &podman,
+        );
+        assert!(!is_error(&result), "{}", text(&result));
+        let data: serde_json::Value = serde_json::from_str(text(&result)).unwrap();
+        assert_eq!(data["services_registered"], 1);
+        assert_eq!(data["desired_replicas"], 2);
+        assert_eq!(data["placed_replicas"], 1);
+        assert!(data["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|alert| alert.as_str().unwrap().contains("Placement drift")));
+    }
+
+    #[test]
+    fn inspect_placements_serializes_service_node_and_image() {
+        let (store, podman) = test_store();
+        let app = test_app();
+        let spec = ServiceSpec::new("web", "nginx:alpine");
+        store.upsert_service(&spec).unwrap();
+        store
+            .replace_task_placements(&[TaskPlacement {
+                service_id: spec.id.clone(),
+                replica_seq: 1,
+                node_id: 7,
+            }])
+            .unwrap();
+        let result = call(
+            "sparrow_inspect_placements",
+            &serde_json::json!({"name":"web"}),
+            &store,
+            &app,
+            &podman,
+        );
+        assert!(!is_error(&result), "{}", text(&result));
+        let data: serde_json::Value = serde_json::from_str(text(&result)).unwrap();
+        assert_eq!(data["placements"][0]["service"], "web");
+        assert_eq!(data["placements"][0]["node_id"], 7);
+        assert_eq!(data["placements"][0]["image"], "nginx:alpine");
+        assert_eq!(data["placements"][0]["status"], "unobserved");
     }
 
     #[test]

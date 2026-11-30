@@ -24,7 +24,11 @@ pub async fn handle_resource_read(
 ) -> Result<ResourceContent, String> {
     match uri {
         "sparrow://status" => status_resource(state).await,
+        "sparrow://guide" => guide_resource(None),
         _ => {
+            if let Some(topic) = uri.strip_prefix("sparrow://guide/") {
+                return guide_resource(Some(topic));
+            }
             if let Some(service) = uri.strip_prefix("sparrow://logs/") {
                 if service.is_empty() {
                     return Err("Missing service name in URI".to_string());
@@ -40,6 +44,14 @@ pub async fn handle_resource_read(
             }
         }
     }
+}
+
+fn guide_resource(topic: Option<&str>) -> Result<ResourceContent, String> {
+    let (_, text) = super::guide::get_guide(topic)?;
+    Ok(ResourceContent {
+        text: text.to_string(),
+        mime_type: "text/markdown".to_string(),
+    })
 }
 
 async fn status_resource(state: &SharedAppState) -> Result<ResourceContent, String> {
@@ -214,5 +226,19 @@ mod tests {
             .unwrap();
         assert!(result.text.contains("my-cluster"));
         assert!(result.text.contains("leader-1"));
+    }
+
+    #[tokio::test]
+    async fn guide_resources_return_summary_and_topic_content() {
+        let app = sparrow_api::init_cluster("test", "localhost", "127.0.0.1:7443", None);
+        let summary = handle_resource_read("sparrow://guide", None, &app)
+            .await
+            .unwrap();
+        let topic = handle_resource_read("sparrow://guide/stack_deploy", None, &app)
+            .await
+            .unwrap();
+        assert_eq!(summary.mime_type, "text/markdown");
+        assert!(summary.text.contains("stack_deploy"));
+        assert!(topic.text.contains("sparrow stack deploy"));
     }
 }

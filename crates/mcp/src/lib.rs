@@ -16,6 +16,7 @@ use sparrow_api::SharedAppState;
 use sparrow_core::state::StateStore;
 use tokio::sync::broadcast;
 
+pub mod guide;
 pub mod tools;
 use sparrow_podman::PodmanRuntime;
 use tower_http::cors::CorsLayer;
@@ -202,7 +203,8 @@ fn handle_jsonrpc(body: &serde_json::Value, _state: &InternalState) -> serde_jso
                     "protocolVersion": "2024-11-05",
                     "capabilities": {
                         "tools": {},
-                        "resources": {}
+                        "resources": {},
+                        "prompts": {}
                     },
                     "serverInfo": {
                         "name": "sparrow",
@@ -239,6 +241,26 @@ fn handle_jsonrpc(body: &serde_json::Value, _state: &InternalState) -> serde_jso
                         "name": "cluster_status",
                         "description": "Overall cluster health (nodes, services, Raft leader, version)",
                         "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "sparrow_get_guide",
+                        "description": "Return an actionable, LLM-oriented Sparrow operating guide. Omit topic for a summary.",
+                        "inputSchema": { "type": "object", "properties": { "topic": {"type":"string", "enum":["overview","architecture","stack_deploy","cluster_ops","monitoring","troubleshooting","manifest_syntax"]} } }
+                    },
+                    {
+                        "name": "sparrow_cluster_health",
+                        "description": "Raft membership, health, desired and active replica counts, and drift alerts.",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "sparrow_inspect_placements",
+                        "description": "Inspect assigned service replicas and their observable node/container state.",
+                        "inputSchema": { "type": "object", "properties": { "name": {"type":"string", "description":"Optional service ID or name filter"} } }
+                    },
+                    {
+                        "name": "sparrow_service_logs",
+                        "description": "Get recent local Podman logs for a service, optionally filtered to a replica sequence.",
+                        "inputSchema": { "type": "object", "properties": { "name": {"type":"string"}, "replica": {"type":"integer","minimum":1}, "tail": {"type":"integer","minimum":1,"maximum":200} }, "required": ["name"] }
                     },
                     {
                         "name": "get_secret",
@@ -336,10 +358,48 @@ fn handle_jsonrpc(body: &serde_json::Value, _state: &InternalState) -> serde_jso
                             "name": "Service Logs",
                             "description": "Recent log lines for a service",
                             "mimeType": "text/plain"
+                        },
+                        {
+                            "uri": "sparrow://guide",
+                            "name": "Sparrow Agent Guide",
+                            "description": "Executive summary and available operational guide topics",
+                            "mimeType": "text/markdown"
+                        },
+                        {
+                            "uri": "sparrow://guide/{topic}",
+                            "name": "Sparrow Topic Guide",
+                            "description": "Actionable operating guide for a Sparrow topic",
+                            "mimeType": "text/markdown"
                         }
                     ]
                 }
             })
+        }
+        "prompts/list" => {
+            let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"prompts":[
+                {"name":"sparrow_incident_triage","description":"Structured triage using health, placements, and service logs.","arguments":[{"name":"service","description":"Service ID or name","required":true}]},
+                {"name":"sparrow_stack_deploy","description":"Review and deploy a stack manifest safely.","arguments":[{"name":"stack","description":"Stack name","required":true}]}
+            ]}})
+        }
+        "prompts/get" => {
+            let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            let params = body.get("params").cloned().unwrap_or_default();
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_default();
+            let prompt = match name {
+                "sparrow_incident_triage" => Some(format!("Triage service '{}'. First call sparrow_cluster_health, then sparrow_inspect_placements filtered to this service, then sparrow_service_logs for affected replicas. Separate observed facts from unobserved remote state. Preserve Raft quorum; recommend a single reversible action and verify afterward.", args.get("service").and_then(|v|v.as_str()).unwrap_or("<service>"))),
+                "sparrow_stack_deploy" => Some(format!("Review stack '{}'. Read sparrow_get_guide(topic='manifest_syntax') and sparrow_get_guide(topic='stack_deploy'), validate that every service has an image and that replicated services do not publish colliding host ports. Deploy only when the caller explicitly requests it; afterward inspect cluster health and placements.", args.get("stack").and_then(|v|v.as_str()).unwrap_or("<stack>"))),
+                _ => None,
+            };
+            match prompt {
+                Some(text) => {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"description":name,"messages":[{"role":"user","content":{"type":"text","text":text}}]}})
+                }
+                None => {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unknown prompt"}})
+                }
+            }
         }
         _ => {
             if is_notification {
@@ -450,4 +510,75 @@ pub async fn start_mcp(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    fn test_state() -> InternalState {
+        let app_state = sparrow_api::init_cluster("test", "localhost", "127.0.0.1:7443", None);
+        let state_store = Arc::new(StateStore::new(":memory:").unwrap());
+        let podman = Arc::new(PodmanRuntime::new(true));
+        let (tx, _) = broadcast::channel(SSE_CAPACITY);
+        InternalState {
+            app_state,
+            state_store,
+            podman,
+            tx,
+        }
+    }
+
+    #[test]
+    fn tools_list_exposes_agent_tools_and_schemas() {
+        let state = test_state();
+        let response = handle_jsonrpc(&serde_json::json!({"id":1,"method":"tools/list"}), &state);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        for name in [
+            "sparrow_get_guide",
+            "sparrow_cluster_health",
+            "sparrow_inspect_placements",
+            "sparrow_service_logs",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool["name"] == name),
+                "missing {name}"
+            );
+        }
+        let guide_schema = tools
+            .iter()
+            .find(|tool| tool["name"] == "sparrow_get_guide")
+            .unwrap();
+        assert_eq!(
+            guide_schema["inputSchema"]["properties"]["topic"]["enum"]
+                .as_array()
+                .unwrap()
+                .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn prompts_and_guide_resources_are_discoverable() {
+        let state = test_state();
+        let prompts = handle_jsonrpc(&serde_json::json!({"id":1,"method":"prompts/list"}), &state);
+        assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 2);
+        let prompt = handle_jsonrpc(
+            &serde_json::json!({"id":2,"method":"prompts/get","params":{"name":"sparrow_incident_triage","arguments":{"service":"web"}}}),
+            &state,
+        );
+        assert!(prompt["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("web"));
+        let resources = handle_jsonrpc(
+            &serde_json::json!({"id":3,"method":"resources/list"}),
+            &state,
+        );
+        assert!(resources["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|resource| resource["uri"] == "sparrow://guide"));
+    }
 }

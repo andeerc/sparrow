@@ -27,5 +27,5 @@ pub use network::*;
 pub use sparrow_proto::{
     AlertChannelRecord, AlertEventRecord, AlertRule, AutoscaleEvent, AutoscalingConfig,
     ContainerState, ContainerStatus, EnvVar, PortMapping, Protocol, ResourceSpec, RestartPolicy,
-    ServiceSpec, VolumeMount,
+    ServiceSpec, TaskPlacement, VolumeMount,
 };

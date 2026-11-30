@@ -67,7 +67,7 @@ pub fn apply_request(store: &StateStore, req: &RaftRequest) -> anyhow::Result<()
             store.update_replicas(&req.service_id, replicas)?;
         }
         OP_SET_PLACEMENTS => {
-            let placements: Vec<sparrow_proto::TaskPlacement> =
+            let placements: Vec<sparrow_core::TaskPlacement> =
                 serde_json::from_slice(&req.payload)?;
             store.replace_task_placements(&placements)?;
         }
@@ -241,7 +241,7 @@ mod tests {
         let store = setup();
         let service = spec("placed-service");
         store.create_service(&service).unwrap();
-        let placement = sparrow_proto::TaskPlacement {
+        let placement = sparrow_core::TaskPlacement {
             service_id: service.id.clone(),
             replica_seq: 1,
             node_id: 4,

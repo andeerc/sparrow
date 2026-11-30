@@ -953,7 +953,11 @@ async fn handle_cluster(
             println!();
             println!("⚠️  The token embeds the CA key — transmit over a secure channel.");
         }
-        ClusterAction::Join { addr, token, listen } => {
+        ClusterAction::Join {
+            addr,
+            token,
+            listen,
+        } => {
             let raft_port = config.cluster.raft_port.unwrap_or(7444);
             let listen_addr = match listen {
                 Some(listen) => listen,

@@ -419,21 +419,21 @@ impl RaftStateMachine<C> for StoredStateMachine {
 
             *self.last_applied.lock().unwrap() = Some(log_id);
 
-            if let Some(responder) = responder {
-                // EntryPayload is already typed: Normal carries RaftRequest.
-                // A poisoned/unexpected variant fails the client write loudly.
-                match &entry.payload {
-                    openraft::EntryPayload::Normal(req) => {
-                        // Fan out to local applier(s); lagged receivers just
-                        // miss this entry and re-sync via snapshot + replay.
-                        let _ = self.applied_tx.send(req.clone());
+            // Every replica must mirror every committed command. The
+            // responder exists only on the node handling the client request.
+            match &entry.payload {
+                openraft::EntryPayload::Normal(req) => {
+                    let _ = self.applied_tx.send(req.clone());
+                    if let Some(responder) = responder {
                         responder.send(RaftResponse {
                             success: true,
                             data: Vec::new(),
                             error: None,
                         });
                     }
-                    other => {
+                }
+                other => {
+                    if let Some(responder) = responder {
                         responder.send(RaftResponse {
                             success: false,
                             data: Vec::new(),

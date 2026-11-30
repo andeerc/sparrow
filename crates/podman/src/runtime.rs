@@ -2,6 +2,15 @@ use std::collections::HashMap;
 
 use sparrow_proto::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedContainer {
+    pub name: String,
+    pub service_id: String,
+    pub replica_seq: u32,
+    pub image: String,
+    pub running: bool,
+}
+
 /// Abstraction over container runtime (Podman CLI).
 /// In Fase 1 this will have full Podman command execution.
 pub struct PodmanRuntime {
@@ -286,6 +295,47 @@ impl PodmanRuntime {
         }
 
         Ok(containers)
+    }
+
+    /// List containers owned by the distributed reconciler on one node.
+    pub async fn list_managed_containers(&self, node_id: u64) -> anyhow::Result<Vec<ManagedContainer>> {
+        let node_label = format!("label=sparrow.node-id={node_id}");
+        let output = tokio::process::Command::new("podman")
+            .args([
+                "ps",
+                "-a",
+                "--filter",
+                "label=sparrow.managed-by=sparrow",
+                "--filter",
+                node_label.as_str(),
+                "--format",
+                "{{.Names}}\t{{.Label \"sparrow.service-id\"}}\t{{.Label \"sparrow.replica\"}}\t{{.Image}}\t{{.Status}}",
+            ])
+            .output()
+            .await?;
+
+        if !output.status.success() {
+            anyhow::bail!("podman ps failed: {}", String::from_utf8_lossy(&output.stderr));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(|line| {
+                let parts: Vec<_> = line.split('\t').collect();
+                if parts.len() < 5 || parts[0].is_empty() || parts[1].is_empty() {
+                    return None;
+                }
+                let replica_seq = parts[2].parse().ok()?;
+                Some(ManagedContainer {
+                    name: parts[0].to_string(),
+                    service_id: parts[1].to_string(),
+                    replica_seq,
+                    image: parts[3].to_string(),
+                    running: parts[4].starts_with("Up"),
+                })
+            })
+            .collect())
     }
 
     /// Get stats (CPU, memory) for a container.

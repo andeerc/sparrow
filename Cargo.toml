@@ -5,6 +5,7 @@ members = [
     "crates/podman",
     "crates/proto",
     "crates/raft",
+    "crates/node",
     "crates/api",
     "crates/mcp",
 ]
@@ -20,6 +21,7 @@ sparrow-core = { path = "crates/core" }
 sparrow-podman = { path = "crates/podman" }
 sparrow-proto = { path = "crates/proto" }
 sparrow-raft = { path = "crates/raft" }
+sparrow-node = { path = "crates/node" }
 sparrow-api = { path = "crates/api" }
 sparrow-mcp = { path = "crates/mcp" }
 

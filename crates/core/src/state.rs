@@ -112,6 +112,13 @@ impl StateStore {
                 ip_address  TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS task_placements (
+                service_id  TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+                replica_seq INTEGER NOT NULL,
+                node_id     INTEGER NOT NULL,
+                PRIMARY KEY (service_id, replica_seq)
+            );
+
             CREATE TABLE IF NOT EXISTS deployments (
                 id          TEXT PRIMARY KEY,
                 service_id  TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
@@ -539,6 +546,53 @@ impl StateStore {
             params![replicas, now, id_or_name],
         )?;
         Ok(affected > 0)
+    }
+
+    /// Atomically replace the Raft-materialized replica assignments.
+    pub fn replace_task_placements(&self, placements: &[TaskPlacement]) -> anyhow::Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM task_placements", [])?;
+        for placement in placements {
+            let node_id = i64::try_from(placement.node_id)
+                .map_err(|_| anyhow::anyhow!("node id is out of range"))?;
+            tx.execute(
+                "INSERT INTO task_placements (service_id, replica_seq, node_id) VALUES (?1, ?2, ?3)",
+                params![placement.service_id, placement.replica_seq, node_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_task_placements(&self) -> anyhow::Result<Vec<TaskPlacement>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT service_id, replica_seq, node_id FROM task_placements ORDER BY service_id, replica_seq",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TaskPlacement {
+                service_id: row.get(0)?,
+                replica_seq: row.get(1)?,
+                node_id: row.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn task_placements_for_node(&self, node_id: u64) -> anyhow::Result<Vec<TaskPlacement>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT service_id, replica_seq, node_id FROM task_placements WHERE node_id = ?1 ORDER BY service_id, replica_seq",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(node_id)?], |row| {
+            Ok(TaskPlacement {
+                service_id: row.get(0)?,
+                replica_seq: row.get(1)?,
+                node_id: row.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
     // ── Container tracking ──

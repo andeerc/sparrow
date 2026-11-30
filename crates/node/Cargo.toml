@@ -1,0 +1,18 @@
+[package]
+name = "sparrow-node"
+version = "0.10.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+sparrow-core = { path = "../core" }
+sparrow-podman = { path = "../podman" }
+sparrow-proto = { path = "../proto" }
+sparrow-raft = { path = "../raft" }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

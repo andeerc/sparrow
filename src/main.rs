@@ -672,17 +672,26 @@ async fn handle_cluster(
                 &raft_data_dir,
             ));
             raft_cluster.init().await?;
+            if let Some(applied) = raft_cluster.subscribe_applied().await {
+                sparrow_api::applier::spawn_applier(Arc::clone(state), applied);
+            }
+            let node_cluster = Arc::clone(&raft_cluster);
+            let node_id = raft_cluster.node_id;
 
             let app_state = sparrow_api::init_cluster_with_vault(
                 &name,
                 "localhost",
                 addr,
-                Some(raft_cluster),
+                Some(Arc::clone(&raft_cluster)),
                 config.api.auth_token.clone(),
                 vault_key.clone(),
                 Some(Arc::clone(state)),
             );
             sparrow_api::set_runtime(&app_state, runtime.clone());
+            if podman_ok {
+                sparrow_node::spawn_reconciler(Arc::clone(state), runtime.clone(), node_id);
+                sparrow_node::spawn_scheduler(Arc::clone(state), node_cluster);
+            }
             let raft_port = config.cluster.raft_port.unwrap_or(7444);
             let raft_addr = format!("0.0.0.0:{raft_port}");
             let mtls_state = app_state.clone();
@@ -838,6 +847,11 @@ async fn handle_cluster(
                 &raft_data_dir,
             ));
             raft_cluster.join(&addr).await?;
+            if let Some(applied) = raft_cluster.subscribe_applied().await {
+                sparrow_api::applier::spawn_applier(Arc::clone(state), applied);
+            }
+            let node_cluster = Arc::clone(&raft_cluster);
+            let node_id = raft_cluster.node_id;
 
             // Start mTLS Raft listener
             let raft_port = config.cluster.raft_port.unwrap_or(7444);
@@ -846,12 +860,16 @@ async fn handle_cluster(
                 "default",
                 "localhost",
                 "0.0.0.0:7443",
-                Some(raft_cluster),
+                Some(Arc::clone(&raft_cluster)),
                 None,
                 vault_key.clone(),
                 Some(Arc::clone(state)),
             );
             sparrow_api::set_runtime(&app_state, runtime.clone());
+            if podman_ok {
+                sparrow_node::spawn_reconciler(Arc::clone(state), runtime.clone(), node_id);
+                sparrow_node::spawn_scheduler(Arc::clone(state), node_cluster);
+            }
             let mtls_state = app_state.clone();
             let mtls_ca = ca_pem.clone();
             let mtls_cert = cert_pem.clone();

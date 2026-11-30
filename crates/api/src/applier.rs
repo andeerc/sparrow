@@ -21,6 +21,7 @@ pub const OP_SET_SECRET: &str = "set_secret";
 pub const OP_DELETE_SECRET: &str = "delete_secret";
 pub const OP_SET_AUTOSCALE: &str = "set_autoscale";
 pub const OP_DELETE_AUTOSCALE: &str = "delete_autoscale";
+pub const OP_SET_PLACEMENTS: &str = "set_placements";
 pub const OP_SAVE_PROXY_ROUTE: &str = "save_proxy_route";
 pub const OP_DELETE_PROXY_ROUTE: &str = "delete_proxy_route";
 
@@ -64,6 +65,11 @@ pub fn apply_request(store: &StateStore, req: &RaftRequest) -> anyhow::Result<()
                 .ok_or_else(|| anyhow::anyhow!("scale payload missing replicas"))?
                 as u32;
             store.update_replicas(&req.service_id, replicas)?;
+        }
+        OP_SET_PLACEMENTS => {
+            let placements: Vec<sparrow_proto::TaskPlacement> =
+                serde_json::from_slice(&req.payload)?;
+            store.replace_task_placements(&placements)?;
         }
         OP_SET_SECRET => {
             let v: serde_json::Value = serde_json::from_slice(&req.payload)?;
@@ -228,6 +234,27 @@ mod tests {
         let (got, paused) = store.get_autoscale(&s.id).unwrap().unwrap();
         assert_eq!(got.max_replicas, 4);
         assert!(!paused);
+    }
+
+    #[test]
+    fn placements_are_materialized_from_committed_raft_request() {
+        let store = setup();
+        let service = spec("placed-service");
+        store.create_service(&service).unwrap();
+        let placement = sparrow_proto::TaskPlacement {
+            service_id: service.id.clone(),
+            replica_seq: 1,
+            node_id: 4,
+        };
+        let req = request(
+            "",
+            OP_SET_PLACEMENTS,
+            serde_json::json!([placement]),
+        );
+
+        apply_request(&store, &req).unwrap();
+        assert_eq!(store.task_placements_for_node(4).unwrap().len(), 1);
+        assert!(store.task_placements_for_node(3).unwrap().is_empty());
     }
 
     #[test]

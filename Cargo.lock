@@ -2437,6 +2437,7 @@ dependencies = [
  "sparrow-api",
  "sparrow-core",
  "sparrow-mcp",
+ "sparrow-node",
  "sparrow-podman",
  "sparrow-proto",
  "sparrow-raft",
@@ -2521,6 +2522,22 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "sparrow-node"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "serde_json",
+ "sparrow-core",
+ "sparrow-podman",
+ "sparrow-proto",
+ "sparrow-raft",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

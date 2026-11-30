@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 use crate::id;
 use crate::resource::ResourceSpec;
 
+/// Raft-replicated assignment of one service replica to a cluster node.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TaskPlacement {
+    pub service_id: String,
+    pub replica_seq: u32,
+    pub node_id: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceSpec {
     pub id: String,

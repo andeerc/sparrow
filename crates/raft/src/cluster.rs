@@ -5,6 +5,7 @@ use std::sync::Arc;
 use openraft::raft::{
     AppendEntriesRequest, AppendEntriesResponse, SnapshotResponse, VoteRequest, VoteResponse,
 };
+use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::alias::{SnapshotMetaOf, VoteOf};
 use openraft::{BasicNode, Config, Raft};
 use serde::{Deserialize, Serialize};
@@ -265,6 +266,32 @@ impl RaftCluster {
             Some(raft) => raft.current_leader().await,
             None => None,
         }
+    }
+
+    /// Return members that have acknowledged the leader recently. The local
+    /// node remains eligible while it is running; remote peers require a fresh
+    /// Raft heartbeat (30 seconds).
+    pub async fn healthy_node_ids(&self) -> Vec<u64> {
+        let guard = self.raft.read().await;
+        let Some(raft) = guard.as_ref() else {
+            return Vec::new();
+        };
+        let metrics_rx = raft.metrics();
+        let metrics = metrics_rx.borrow_watched();
+        let members = metrics.membership_config.membership().nodes();
+        let heartbeat = metrics.heartbeat.as_ref();
+        let mut ids: Vec<u64> = members
+            .map(|(id, _)| *id)
+            .filter(|id| {
+                *id == self.node_id
+                    || heartbeat
+                        .and_then(|acks| acks.get(id))
+                        .and_then(|ack| ack.as_ref())
+                        .is_some_and(|ack| ack.elapsed() < std::time::Duration::from_secs(30))
+            })
+            .collect();
+        ids.sort_unstable();
+        ids
     }
 
     pub async fn is_initialized(&self) -> bool {

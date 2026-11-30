@@ -752,6 +752,22 @@ fn address_with_port(address: &str, port: u16) -> anyhow::Result<String> {
     Ok(format!("{host}:{port}"))
 }
 
+async fn wait_for_raft_listener(port: u16) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Raft mTLS listener on port {port} did not become ready"))
+}
+
 // ── Cluster Handler ──
 
 #[allow(clippy::too_many_arguments)]
@@ -1033,7 +1049,7 @@ async fn handle_cluster(
                 tls,
                 &raft_data_dir,
             ));
-            raft_cluster.join(&addr).await?;
+            raft_cluster.start_joiner().await?;
             if let Some(applied) = raft_cluster.subscribe_applied().await {
                 sparrow_api::applier::spawn_applier(Arc::clone(state), applied);
             }
@@ -1052,10 +1068,6 @@ async fn handle_cluster(
                 Some(Arc::clone(state)),
             );
             sparrow_api::set_runtime(&app_state, runtime.clone());
-            if podman_ok {
-                sparrow_node::spawn_reconciler(Arc::clone(state), runtime.clone(), node_id);
-                sparrow_node::spawn_scheduler(Arc::clone(state), node_cluster);
-            }
             let mtls_state = app_state.clone();
             let mtls_ca = ca_pem.clone();
             let mtls_cert = cert_pem.clone();
@@ -1074,6 +1086,13 @@ async fn handle_cluster(
                     tracing::error!("Raft mTLS listener failed: {e}");
                 }
             });
+
+            wait_for_raft_listener(raft_port).await?;
+            raft_cluster.register_with_leader(&addr).await?;
+            if podman_ok {
+                sparrow_node::spawn_reconciler(Arc::clone(state), runtime.clone(), node_id);
+                sparrow_node::spawn_scheduler(Arc::clone(state), node_cluster);
+            }
 
             let api_state = app_state.clone();
             let api_listen = config.api.listen.clone();

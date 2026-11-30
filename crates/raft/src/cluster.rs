@@ -64,7 +64,7 @@ impl RaftCluster {
         )
     }
 
-    pub async fn init(&self) -> anyhow::Result<()> {
+    async fn new_raft_node(&self) -> anyhow::Result<RaftNode> {
         let config = Arc::new(Config {
             heartbeat_interval: 500,
             election_timeout_min: 1500,
@@ -73,6 +73,24 @@ impl RaftCluster {
             ..Default::default()
         });
 
+        std::fs::create_dir_all(&self.data_dir)?;
+        let log_store = StoredRaftLog::new(&self.raft_db_path("log"))?;
+        let state_machine = std::sync::Arc::new(StoredStateMachine::new(
+            &self.raft_db_path("sm"),
+            &self.data_dir,
+        )?);
+        *self.applier_source.lock().await = Some(std::sync::Arc::clone(&state_machine));
+        let sm_for_raft = (*state_machine).clone();
+        let network = NetworkFactory {
+            tls: self.tls.clone(),
+        };
+
+        RaftNode::new(self.node_id, config, network, log_store, sm_for_raft)
+            .await
+            .map_err(|e| anyhow::anyhow!("Raft::new failed: {e}"))
+    }
+
+    pub async fn init(&self) -> anyhow::Result<()> {
         // Ensure data_dir exists
         std::fs::create_dir_all(&self.data_dir)?;
 
@@ -88,20 +106,7 @@ impl RaftCluster {
                  Delete them explicitly to reset this node, or join an existing cluster instead."
             );
         }
-        let log_store = StoredRaftLog::new(&self.raft_db_path("log"))?;
-        let state_machine = std::sync::Arc::new(StoredStateMachine::new(
-            &self.raft_db_path("sm"),
-            &self.data_dir,
-        )?);
-        *self.applier_source.lock().await = Some(std::sync::Arc::clone(&state_machine));
-        let sm_for_raft = (*state_machine).clone();
-        let network = NetworkFactory {
-            tls: self.tls.clone(),
-        };
-
-        let raft = RaftNode::new(self.node_id, config, network, log_store, sm_for_raft)
-            .await
-            .map_err(|e| anyhow::anyhow!("Raft::new failed: {e}"))?;
+        let raft = self.new_raft_node().await?;
 
         let mut members = BTreeMap::new();
         members.insert(
@@ -119,33 +124,24 @@ impl RaftCluster {
         Ok(())
     }
 
-    pub async fn join(&self, leader_addr: &str) -> anyhow::Result<()> {
-        let config = Arc::new(Config {
-            heartbeat_interval: 500,
-            election_timeout_min: 1500,
-            election_timeout_max: 3000,
-            install_snapshot_timeout: 10_000,
-            ..Default::default()
-        });
+    pub async fn start_joiner(&self) -> anyhow::Result<()> {
+        if self.is_initialized().await {
+            anyhow::bail!("Raft node {} is already started", self.node_id);
+        }
+        let raft = self.new_raft_node().await?;
+        *self.raft.write().await = Some(raft);
+        tracing::info!(
+            node_id = self.node_id,
+            addr = %self.listen_addr,
+            "Raft node started and ready for inbound replication"
+        );
+        Ok(())
+    }
 
-        // Ensure data_dir exists
-        std::fs::create_dir_all(&self.data_dir)?;
-
-        let log_store = StoredRaftLog::new(&self.raft_db_path("log"))?;
-        let state_machine = std::sync::Arc::new(StoredStateMachine::new(
-            &self.raft_db_path("sm"),
-            &self.data_dir,
-        )?);
-        *self.applier_source.lock().await = Some(std::sync::Arc::clone(&state_machine));
-        let sm_for_raft = (*state_machine).clone();
-        let network = NetworkFactory {
-            tls: self.tls.clone(),
-        };
-
-        let raft = RaftNode::new(self.node_id, config, network, log_store, sm_for_raft)
-            .await
-            .map_err(|e| anyhow::anyhow!("Raft::new failed: {e}"))?;
-
+    pub async fn register_with_leader(&self, leader_addr: &str) -> anyhow::Result<()> {
+        if !self.is_initialized().await {
+            anyhow::bail!("Raft node must be started before registering with the leader");
+        }
         // Register as learner with the leader. When this node has TLS material,
         // use the same mTLS client as Raft replication so join registration
         // cannot silently downgrade to plaintext.
@@ -173,23 +169,28 @@ impl RaftCluster {
             .send()
             .await;
 
-        match resp {
-            Ok(r) if r.status().is_success() => {
-                tracing::info!(node_id = self.node_id, leader = %leader_addr, "Registered as learner with leader");
-            }
-            Ok(r) => {
-                let status = r.status();
-                let body = r.text().await.unwrap_or_default();
-                tracing::warn!(node_id = self.node_id, leader = %leader_addr, status = %status, body = %body, "Leader rejected join registration");
-            }
-            Err(e) => {
-                tracing::warn!(node_id = self.node_id, leader = %leader_addr, error = %e, "Could not reach leader for join registration");
-            }
+        let response = resp.map_err(|e| {
+            anyhow::anyhow!("could not register Raft node with leader {leader_addr}: {e}")
+        })?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!(
+                "leader {leader_addr} rejected Raft learner registration ({status}): {body}"
+            );
         }
 
-        *self.raft.write().await = Some(raft);
-        tracing::info!(node_id = self.node_id, leader = %leader_addr, "Raft node started, attempting cluster join");
+        tracing::info!(
+            node_id = self.node_id,
+            leader = %leader_addr,
+            "Registered as learner with leader"
+        );
         Ok(())
+    }
+
+    pub async fn join(&self, leader_addr: &str) -> anyhow::Result<()> {
+        self.start_joiner().await?;
+        self.register_with_leader(leader_addr).await
     }
 
     pub async fn add_learner(&self, node_id: u64, addr: &str) -> anyhow::Result<()> {
@@ -395,6 +396,14 @@ mod tests {
         let result = c.add_learner(2, "10.0.0.2:7443").await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("not initialized"));
+    }
+
+    #[tokio::test]
+    async fn test_register_with_leader_requires_started_raft() {
+        let c = RaftCluster::new(2, "127.0.0.1:7444", "/tmp/sparrow-test-register");
+        let result = c.register_with_leader("127.0.0.1:7444").await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("must be started"));
     }
 
     #[tokio::test]

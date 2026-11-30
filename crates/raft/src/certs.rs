@@ -13,6 +13,64 @@ pub struct NodeCertBundle {
     pub key_pem: String,
 }
 
+fn certificate_host(addr: &str) -> anyhow::Result<(String, Option<IpAddr>)> {
+    let addr = addr.trim();
+    if let Ok(socket_addr) = addr.parse::<std::net::SocketAddr>() {
+        let ip = socket_addr.ip();
+        return Ok((ip.to_string(), Some(ip)));
+    }
+
+    if let Ok(ip) = addr.parse::<IpAddr>() {
+        return Ok((ip.to_string(), Some(ip)));
+    }
+
+    if let Some(bracketed) = addr.strip_prefix('[') {
+        let (host, suffix) = bracketed
+            .split_once(']')
+            .ok_or_else(|| anyhow::anyhow!("invalid bracketed address '{addr}'"))?;
+        if !suffix.is_empty() {
+            let port = suffix
+                .strip_prefix(':')
+                .ok_or_else(|| anyhow::anyhow!("invalid bracketed address '{addr}'"))?;
+            port.parse::<u16>()
+                .map_err(|_| anyhow::anyhow!("invalid port in address '{addr}'"))?;
+        }
+        let ip = host
+            .parse::<IpAddr>()
+            .map_err(|_| anyhow::anyhow!("bracketed host in '{addr}' is not an IP address"))?;
+        return Ok((ip.to_string(), Some(ip)));
+    }
+
+    if let Some((host, port)) = addr.rsplit_once(':') {
+        port.parse::<u16>()
+            .map_err(|_| anyhow::anyhow!("invalid port in address '{addr}'"))?;
+        if host.is_empty() {
+            anyhow::bail!("invalid address '{addr}': host cannot be empty");
+        }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok((ip.to_string(), Some(ip)));
+        }
+        return Ok((host.to_string(), None));
+    }
+
+    if addr.is_empty() {
+        anyhow::bail!("node address cannot be empty");
+    }
+    Ok((addr.to_string(), None))
+}
+
+fn node_subject_alt_names(node_name: &str, addr: &str) -> anyhow::Result<Vec<rcgen::SanType>> {
+    let (host, ip) = certificate_host(addr)?;
+    let mut sans = Vec::with_capacity(2);
+    if let Some(ip) = ip {
+        sans.push(rcgen::SanType::IpAddress(ip));
+    } else if host != node_name {
+        sans.push(rcgen::SanType::DnsName(host.try_into()?));
+    }
+    sans.push(rcgen::SanType::DnsName(node_name.try_into()?));
+    Ok(sans)
+}
+
 /// Generate a self-signed CA certificate and key, returning both the PEM strings
 /// and the rcgen objects for reuse in signing node certs.
 pub fn generate_ca(org: &str) -> anyhow::Result<(String, String, rcgen::Certificate, KeyPair)> {
@@ -54,11 +112,7 @@ pub fn generate_node_cert(
         .distinguished_name
         .push(DnType::OrganizationName, "sparrow");
 
-    let ip: IpAddr = addr.parse()?;
-    params
-        .subject_alt_names
-        .push(rcgen::SanType::DnsName(node_name.try_into()?));
-    params.subject_alt_names.push(rcgen::SanType::IpAddress(ip));
+    params.subject_alt_names = node_subject_alt_names(node_name, addr)?;
 
     params.is_ca = IsCa::NoCa;
     params.key_usages = vec![
@@ -259,6 +313,63 @@ pub fn load_pem_private_key(pem: &str) -> anyhow::Result<rustls_pki_types::Priva
 #[cfg(test)]
 mod token_tests {
     use super::*;
+
+    fn assert_node_cert_for_address(addr: &str, node_name: &str) {
+        let (ca_pem, _, ca_cert, ca_key) = generate_ca("test").unwrap();
+        let bundle = generate_node_cert(&ca_cert, &ca_key, node_name, addr, &ca_pem).unwrap();
+        assert!(bundle.cert_pem.contains("BEGIN CERTIFICATE"));
+    }
+
+    #[test]
+    fn generate_node_cert_accepts_hostname_with_port_without_duplicate_dns_san() {
+        let (host, ip) = certificate_host("node-1:7444").unwrap();
+        assert_eq!(host, "node-1");
+        assert_eq!(ip, None);
+        let sans = node_subject_alt_names("node-1", "node-1:7444").unwrap();
+        assert_eq!(
+            sans.iter()
+                .filter(|san| matches!(san, rcgen::SanType::DnsName(_)))
+                .count(),
+            1
+        );
+        assert_node_cert_for_address("node-1:7444", "node-1");
+    }
+
+    #[test]
+    fn generate_node_cert_accepts_ipv4_with_port() {
+        let (host, ip) = certificate_host("172.28.0.11:7444").unwrap();
+        assert_eq!(host, "172.28.0.11");
+        assert_eq!(ip, Some("172.28.0.11".parse().unwrap()));
+        let sans = node_subject_alt_names("node-1", "172.28.0.11:7444").unwrap();
+        assert!(sans.iter().any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
+        assert_node_cert_for_address("172.28.0.11:7444", "node-1");
+    }
+
+    #[test]
+    fn generate_node_cert_accepts_bracketed_ipv6_with_port() {
+        let (host, ip) = certificate_host("[::1]:7444").unwrap();
+        assert_eq!(host, "::1");
+        assert_eq!(ip, Some("::1".parse().unwrap()));
+        let sans = node_subject_alt_names("node-1", "[::1]:7444").unwrap();
+        assert!(sans.iter().any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
+        assert_node_cert_for_address("[::1]:7444", "node-1");
+    }
+
+    #[test]
+    fn certificate_host_accepts_unported_ip_and_hostname() {
+        assert_eq!(
+            certificate_host("172.28.0.11").unwrap(),
+            ("172.28.0.11".to_string(), Some("172.28.0.11".parse().unwrap()))
+        );
+        assert_eq!(
+            certificate_host("node-1").unwrap(),
+            ("node-1".to_string(), None)
+        );
+        assert_eq!(
+            certificate_host("::1").unwrap(),
+            ("::1".to_string(), Some("::1".parse().unwrap()))
+        );
+    }
 
     #[test]
     fn roundtrip_token() {

@@ -101,6 +101,13 @@ impl StateStore {
                 network     TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS service_labels (
+                service_id  TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+                key         TEXT NOT NULL,
+                value       TEXT NOT NULL,
+                PRIMARY KEY (service_id, key)
+            );
+
             CREATE TABLE IF NOT EXISTS containers (
                 container_name TEXT PRIMARY KEY,
                 service_id  TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
@@ -320,6 +327,22 @@ impl StateStore {
         Ok(networks)
     }
 
+    fn load_labels(
+        &self,
+        conn: &Connection,
+        service_id: &str,
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let mut stmt = conn.prepare(
+            "SELECT key, value FROM service_labels WHERE service_id = ?1 ORDER BY key",
+        )?;
+        let labels = stmt
+            .query_map(params![service_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        Ok(labels)
+    }
+
     pub fn create_service(&self, spec: &ServiceSpec) -> anyhow::Result<()> {
         let conn = self.conn()?;
         conn.execute(
@@ -371,22 +394,147 @@ impl StateStore {
             stmt.execute(params![spec.id, n])?;
         }
 
+        for (key, value) in &spec.labels {
+            conn.execute(
+                "INSERT INTO service_labels (service_id, key, value) VALUES (?1, ?2, ?3)",
+                params![spec.id, key, value],
+            )?;
+        }
+
         Ok(())
     }
     /// Idempotent create used by the Raft applier: replays of the same
     /// committed entry converge instead of failing on UNIQUE(name).
     pub fn upsert_service(&self, spec: &ServiceSpec) -> anyhow::Result<()> {
-        if self.get_service(&spec.id)?.is_some() {
-            return Ok(());
+        self.upsert_services_atomic(std::slice::from_ref(spec))
+    }
+
+    /// Atomically insert or replace a set of desired services. Existing IDs
+    /// are retained by name so placements and container foreign keys remain stable.
+    pub fn upsert_services_atomic(&self, specs: &[ServiceSpec]) -> anyhow::Result<()> {
+        if specs.is_empty() {
+            anyhow::bail!("stack must contain at least one service");
         }
-        if self.get_service(&spec.name)?.is_some() {
-            let existing = self.get_service(&spec.name)?.unwrap();
-            // Same logical service under a different id (e.g. re-created):
-            // converge on desired state rather than duplicating.
-            self.update_replicas(&existing.id, spec.desired_replicas)?;
-            return Ok(());
+        let mut names = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for spec in specs {
+            if spec.name.trim().is_empty() || spec.image.trim().is_empty() {
+                anyhow::bail!("service name and image must not be empty");
+            }
+            if !names.insert(spec.name.as_str()) {
+                anyhow::bail!("duplicate service name '{}' in stack request", spec.name);
+            }
+            if !ids.insert(spec.id.as_str()) {
+                anyhow::bail!("duplicate service id '{}' in stack request", spec.id);
+            }
         }
-        self.create_service(spec)
+
+        let conn = self.conn()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> anyhow::Result<()> {
+            for requested in specs {
+                let existing = {
+                    let mut stmt = conn.prepare(
+                        "SELECT id FROM services WHERE id = ?1 OR name = ?2 LIMIT 1",
+                    )?;
+                    let mut rows = stmt.query(params![requested.id, requested.name])?;
+                    rows.next()?
+                        .map(|row| row.get::<_, String>(0))
+                        .transpose()?
+                };
+                let mut spec = requested.clone();
+                if let Some(id) = existing.as_ref() {
+                    spec.id.clone_from(id);
+                    conn.execute(
+                        "UPDATE services SET name = ?1, image = ?2, desired_replicas = ?3, restart_policy = ?4, updated_at = ?5 WHERE id = ?6",
+                        params![
+                            spec.name,
+                            spec.image,
+                            spec.desired_replicas,
+                            format!("{:?}", spec.restart_policy),
+                            spec.updated_at.to_rfc3339(),
+                            spec.id,
+                        ],
+                    )?;
+                    for table in [
+                        "service_ports",
+                        "service_env",
+                        "service_volumes",
+                        "service_networks",
+                        "service_labels",
+                    ] {
+                        conn.execute(
+                            &format!("DELETE FROM {table} WHERE service_id = ?1"),
+                            params![spec.id],
+                        )?;
+                    }
+                } else {
+                    conn.execute(
+                        "INSERT INTO services (id, name, image, desired_replicas, restart_policy, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            spec.id,
+                            spec.name,
+                            spec.image,
+                            spec.desired_replicas,
+                            format!("{:?}", spec.restart_policy),
+                            spec.created_at.to_rfc3339(),
+                            spec.updated_at.to_rfc3339(),
+                        ],
+                    )?;
+                }
+
+                for port in &spec.ports {
+                    conn.execute(
+                        "INSERT INTO service_ports (service_id, published, target, protocol) VALUES (?1, ?2, ?3, ?4)",
+                        params![spec.id, port.published, port.target, format!("{:?}", port.protocol)],
+                    )?;
+                }
+                for env in &spec.env {
+                    conn.execute(
+                        "INSERT INTO service_env (service_id, key, value) VALUES (?1, ?2, ?3)",
+                        params![spec.id, env.key, env.value],
+                    )?;
+                }
+                for volume in &spec.volumes {
+                    conn.execute(
+                        "INSERT INTO service_volumes (service_id, source, target, read_only) VALUES (?1, ?2, ?3, ?4)",
+                        params![spec.id, volume.source, volume.target, volume.read_only as i32],
+                    )?;
+                }
+                for network in &spec.networks {
+                    conn.execute(
+                        "INSERT INTO service_networks (service_id, network) VALUES (?1, ?2)",
+                        params![spec.id, network],
+                    )?;
+                }
+                for (key, value) in &spec.labels {
+                    conn.execute(
+                        "INSERT INTO service_labels (service_id, key, value) VALUES (?1, ?2, ?3)",
+                        params![spec.id, key, value],
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(error);
+        }
+        conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+
+    /// Remove all services belonging to a stack in one local transaction.
+    pub fn delete_stack_services(&self, stack_name: &str) -> anyhow::Result<usize> {
+        let conn = self.conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let removed = tx.execute(
+            "DELETE FROM services WHERE id IN (SELECT service_id FROM service_labels WHERE key = 'sparrow.stack' AND value = ?1)",
+            params![stack_name],
+        )?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn list_services(&self) -> anyhow::Result<Vec<ServiceSpec>> {
@@ -415,6 +563,7 @@ impl StateStore {
                 let env = self.load_env(&conn, &id).unwrap_or_default();
                 let volumes = self.load_volumes(&conn, &id).unwrap_or_default();
                 let networks = self.load_networks(&conn, &id).unwrap_or_default();
+                let labels = self.load_labels(&conn, &id).unwrap_or_default();
                 Ok(ServiceSpec {
                     id,
                     name,
@@ -424,7 +573,7 @@ impl StateStore {
                     env,
                     volumes,
                     networks,
-                    labels: std::collections::HashMap::new(),
+                    labels,
                     resources: None,
                     restart_policy: match rp.as_str() {
                         "Always" => RestartPolicy::Always,
@@ -474,6 +623,7 @@ impl StateStore {
                 let env = self.load_env(conn, &id).unwrap_or_default();
                 let volumes = self.load_volumes(conn, &id).unwrap_or_default();
                 let networks = self.load_networks(conn, &id).unwrap_or_default();
+                let labels = self.load_labels(conn, &id).unwrap_or_default();
                 Ok(Some(ServiceSpec {
                     id,
                     name,
@@ -483,7 +633,7 @@ impl StateStore {
                     env,
                     volumes,
                     networks,
-                    labels: std::collections::HashMap::new(),
+                    labels,
                     resources: None,
                     restart_policy: match rp.as_str() {
                         "Always" => RestartPolicy::Always,
@@ -1317,6 +1467,55 @@ mod tests {
 
         let services = store.list_services().unwrap();
         assert_eq!(services.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_stack_upsert_persists_labels_and_delete_is_scoped() {
+        let (store, dir) = setup_store();
+        let mut web = make_spec("demo_web", "nginx:alpine", 2);
+        web.labels
+            .insert("sparrow.stack".to_string(), "demo".to_string());
+        let mut db = make_spec("demo_db", "postgres:16", 1);
+        db.labels
+            .insert("sparrow.stack".to_string(), "demo".to_string());
+        let unrelated = make_spec("other_api", "example/api:1", 1);
+
+        store
+            .upsert_services_atomic(&[web.clone(), db, unrelated])
+            .unwrap();
+        let found = store.get_service(&web.name).unwrap().unwrap();
+        let original_id = found.id.clone();
+        assert_eq!(found.labels.get("sparrow.stack").map(String::as_str), Some("demo"));
+
+        let mut updated_web = make_spec("demo_web", "nginx:1.27", 3);
+        updated_web
+            .labels
+            .insert("sparrow.stack".to_string(), "demo".to_string());
+        store
+            .upsert_services_atomic(std::slice::from_ref(&updated_web))
+            .unwrap();
+        let updated = store.get_service("demo_web").unwrap().unwrap();
+        assert_eq!(updated.id, original_id);
+        assert_eq!(updated.image, "nginx:1.27");
+        assert_eq!(updated.desired_replicas, 3);
+
+        assert_eq!(store.delete_stack_services("demo").unwrap(), 2);
+        let remaining = store.list_services().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "other_api");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_stack_upsert_rejects_duplicate_names_without_partial_write() {
+        let (store, dir) = setup_store();
+        let first = make_spec("duplicate", "nginx", 1);
+        let second = make_spec("duplicate", "redis", 1);
+        assert!(store.upsert_services_atomic(&[first, second]).is_err());
+        assert!(store.list_services().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

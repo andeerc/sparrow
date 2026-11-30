@@ -16,6 +16,8 @@ use sparrow_raft::RaftRequest;
 /// never poison the applier loop.
 pub const OP_UPSERT_SERVICE: &str = "upsert_service";
 pub const OP_DELETE_SERVICE: &str = "delete_service";
+pub const OP_UPSERT_STACK: &str = "upsert_stack";
+pub const OP_DELETE_STACK: &str = "delete_stack";
 pub const OP_SCALE: &str = "scale";
 pub const OP_SET_SECRET: &str = "set_secret";
 pub const OP_DELETE_SECRET: &str = "delete_secret";
@@ -56,6 +58,18 @@ pub fn apply_request(store: &StateStore, req: &RaftRequest) -> anyhow::Result<()
         }
         OP_DELETE_SERVICE => {
             store.delete_service(&req.service_id)?;
+        }
+        OP_UPSERT_STACK => {
+            let services: Vec<ServiceSpec> = serde_json::from_slice(&req.payload)?;
+            store.upsert_services_atomic(&services)?;
+        }
+        OP_DELETE_STACK => {
+            let payload: serde_json::Value = serde_json::from_slice(&req.payload)?;
+            let stack_name = payload
+                .get("stack_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("delete_stack payload missing stack_name"))?;
+            store.delete_stack_services(stack_name)?;
         }
         OP_SCALE => {
             let v: serde_json::Value = serde_json::from_slice(&req.payload)?;
@@ -195,6 +209,44 @@ mod tests {
         )
         .unwrap();
         assert!(store.get_service(&s.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn stack_commands_apply_as_single_raft_operations() {
+        let store = setup();
+        let mut web = spec("demo_web");
+        web.labels
+            .insert("sparrow.stack".to_string(), "demo".to_string());
+        let mut db = spec("demo_db");
+        db.labels
+            .insert("sparrow.stack".to_string(), "demo".to_string());
+        apply_request(
+            &store,
+            &request("demo", OP_UPSERT_STACK, serde_json::json!([web, db])),
+        )
+        .unwrap();
+        assert_eq!(store.list_services().unwrap().len(), 2);
+        assert_eq!(
+            store
+                .get_service("demo_web")
+                .unwrap()
+                .unwrap()
+                .labels
+                .get("sparrow.stack")
+                .map(String::as_str),
+            Some("demo")
+        );
+
+        apply_request(
+            &store,
+            &request(
+                "demo",
+                OP_DELETE_STACK,
+                serde_json::json!({ "stack_name": "demo" }),
+            ),
+        )
+        .unwrap();
+        assert!(store.list_services().unwrap().is_empty());
     }
 
     #[test]

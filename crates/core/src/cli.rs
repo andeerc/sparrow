@@ -26,6 +26,12 @@ pub enum Command {
         action: ServiceAction,
     },
 
+    /// Manage declarative multi-service stacks
+    Stack {
+        #[command(subcommand)]
+        action: StackAction,
+    },
+
     /// Manage nodes
     Node {
         #[command(subcommand)]
@@ -293,6 +299,27 @@ pub enum ServiceAction {
     },
 }
 
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum StackAction {
+    /// Deploy or update a stack from a Sparrow or Compose YAML file
+    Deploy {
+        /// Path to sparrow.yml or docker-compose.yml
+        #[arg(short = 'c', long = "compose")]
+        file: String,
+        /// Stack name used to namespace services
+        stack_name: String,
+    },
+    /// List stacks and their services
+    #[command(alias = "list")]
+    Ls,
+    /// Remove a stack and all its services
+    #[command(name = "rm")]
+    Remove {
+        /// Stack name
+        stack_name: String,
+    },
+}
+
 #[derive(Subcommand, Debug)]
 pub enum NodeAction {
     /// List nodes
@@ -486,6 +513,28 @@ mod tests {
 
     fn parse(args: &[&str]) -> Command {
         Cli::try_parse_from(args).unwrap().command
+    }
+
+    #[test]
+    fn test_parse_stack_commands() {
+        assert!(matches!(
+            parse(&["sparrow", "stack", "deploy", "-c", "sparrow.yml", "demo"]),
+            Command::Stack {
+                action: StackAction::Deploy { file, stack_name }
+            } if file == "sparrow.yml" && stack_name == "demo"
+        ));
+        assert!(matches!(
+            parse(&["sparrow", "stack", "ls"]),
+            Command::Stack {
+                action: StackAction::Ls
+            }
+        ));
+        assert!(matches!(
+            parse(&["sparrow", "stack", "rm", "demo"]),
+            Command::Stack {
+                action: StackAction::Remove { stack_name }
+            } if stack_name == "demo"
+        ));
     }
 
     #[test]

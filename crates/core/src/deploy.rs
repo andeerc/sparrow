@@ -35,7 +35,7 @@ pub struct DeployManifest {
 #[derive(Debug, Deserialize)]
 pub struct ComposeFile {
     #[serde(default)]
-    pub services: std::collections::HashMap<String, ComposeService>,
+    pub services: std::collections::BTreeMap<String, ComposeService>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +51,8 @@ pub struct DeployMetadata {
 pub struct ComposeService {
     pub image: String,
     #[serde(default)]
+    pub replicas: Option<u32>,
+    #[serde(default)]
     pub ports: Vec<ComposePort>,
     #[serde(default)]
     pub environment: ComposeEnv,
@@ -62,6 +64,8 @@ pub struct ComposeService {
     pub restart: Option<String>,
     #[serde(default)]
     pub deploy: Option<ComposeDeploy>,
+    #[serde(default)]
+    pub labels: std::collections::HashMap<String, String>,
 }
 
 /// Compose `ports` entries: `"HOST:TARGET"`, `"TARGET"`, or numbers.
@@ -237,6 +241,42 @@ impl DeployManifest {
             .collect()
     }
 
+    /// Parse a multi-service Sparrow/Compose manifest and namespace each
+    /// service under a stack while attaching the reserved stack label.
+    pub fn stack_service_specs(yaml: &str, stack_name: &str) -> anyhow::Result<Vec<ServiceSpec>> {
+        if stack_name.trim().is_empty() {
+            anyhow::bail!("stack name must not be empty");
+        }
+        if !stack_name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        {
+            anyhow::bail!("stack name may contain only ASCII letters, digits, '-', '_' and '.'");
+        }
+
+        Self::from_compose(yaml)?
+            .into_iter()
+            .map(|mut manifest| {
+                let service_name = manifest.metadata.name.clone();
+                if service_name.is_empty()
+                    || !service_name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+                {
+                    anyhow::bail!(
+                        "service name '{service_name}' may contain only ASCII letters, digits, '-', '_' and '.'"
+                    );
+                }
+                manifest.metadata.name = format!("{stack_name}_{service_name}");
+                manifest
+                    .metadata
+                    .labels
+                    .insert("sparrow.stack".to_string(), stack_name.to_string());
+                Ok(manifest.to_service_spec())
+            })
+            .collect()
+    }
+
     /// Convert to ServiceSpec for state store
     pub fn to_service_spec(&self) -> ServiceSpec {
         let image = ensure_registry(&self.spec.image);
@@ -280,6 +320,7 @@ impl DeployManifest {
             .collect();
 
         spec.networks = self.spec.networks.clone();
+        spec.labels = self.metadata.labels.clone();
 
         spec.restart_policy = match self.spec.restart.to_lowercase().as_str() {
             "no" => RestartPolicy::No,
@@ -311,7 +352,7 @@ fn reject_compose_keys(
         let k = key.as_str().unwrap_or("<non-string>");
         if !allowed.contains(&k) {
             anyhow::bail!(
-                "{where_}: unsupported compose key '{k}' — Sparrow implements a subset (image, ports, environment, volumes, networks, restart, deploy.replicas); remove it or open an issue"
+                "{where_}: unsupported compose key '{k}' — Sparrow implements a subset (image, replicas, ports, environment, labels, volumes, networks, restart, deploy.replicas); remove it or open an issue"
             );
         }
     }
@@ -326,8 +367,10 @@ fn reject_service_keys(services: &serde_yaml::Value) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("services: expected a mapping"))?;
     const ALLOWED: &[&str] = &[
         "image",
+        "replicas",
         "ports",
         "environment",
+        "labels",
         "volumes",
         "networks",
         "restart",
@@ -342,7 +385,7 @@ fn reject_service_keys(services: &serde_yaml::Value) -> anyhow::Result<()> {
             let k = key.as_str().unwrap_or("<non-string>");
             if !ALLOWED.contains(&k) {
                 anyhow::bail!(
-                    "service '{svc_name}': unsupported compose key '{k}' — Sparrow implements a subset (image, ports, environment, volumes, networks, restart, deploy.replicas); remove it or open an issue"
+                    "service '{svc_name}': unsupported compose key '{k}' — Sparrow implements a subset (image, replicas, ports, environment, labels, volumes, networks, restart, deploy.replicas); remove it or open an issue"
                 );
             }
         }
@@ -377,12 +420,15 @@ fn compose_service_to_manifest(name: &str, svc: ComposeService) -> anyhow::Resul
         kind: "Service".to_string(),
         metadata: DeployMetadata {
             name: name.to_string(),
-            labels: Default::default(),
+            labels: svc.labels,
             annotations: Default::default(),
         },
         spec: DeploySpec {
             image: svc.image,
-            replicas: svc.deploy.and_then(|d| d.replicas).unwrap_or(1),
+            replicas: svc
+                .replicas
+                .or_else(|| svc.deploy.and_then(|d| d.replicas))
+                .unwrap_or(1),
             ports,
             env,
             volumes,
@@ -701,5 +747,64 @@ services:
         // Unknown top-level key.
         let unknown = "services:\n  web:\n    image: nginx\n    build: .\n";
         assert!(DeployManifest::from_compose(unknown).is_err());
+    }
+
+    #[test]
+    fn test_stack_manifest_parses_single_service_and_namespaces_it() {
+        let yaml = r#"
+services:
+  web:
+    image: nginx:alpine
+    replicas: 2
+    ports:
+      - "8080:80"
+    environment:
+      MODE: production
+    labels:
+      owner: platform
+"#;
+        let services = DeployManifest::stack_service_specs(yaml, "demo").unwrap();
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].name, "demo_web");
+        assert_eq!(services[0].desired_replicas, 2);
+        assert_eq!(services[0].ports[0].published, 8080);
+        assert_eq!(services[0].ports[0].target, 80);
+        assert_eq!(services[0].env[0].key, "MODE");
+        assert_eq!(services[0].labels.get("owner").unwrap(), "platform");
+        assert_eq!(services[0].labels.get("sparrow.stack").unwrap(), "demo");
+    }
+
+    #[test]
+    fn test_stack_manifest_parses_multiple_services_and_compose_replicas() {
+        let yaml = r#"
+version: "3"
+services:
+  api:
+    image: example/api:1
+    deploy:
+      replicas: 3
+  db:
+    image: postgres:16
+"#;
+        let services = DeployManifest::stack_service_specs(yaml, "shop").unwrap();
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].name, "shop_api");
+        assert_eq!(services[0].desired_replicas, 3);
+        assert_eq!(services[1].name, "shop_db");
+        assert_eq!(services[1].desired_replicas, 1);
+        assert!(services.iter().all(|service| {
+            service.labels.get("sparrow.stack").map(String::as_str) == Some("shop")
+        }));
+    }
+
+    #[test]
+    fn test_stack_manifest_rejects_invalid_yaml_and_empty_stack_name() {
+        assert!(DeployManifest::stack_service_specs("services: [", "demo").is_err());
+        assert!(DeployManifest::stack_service_specs("services: {}", "demo").is_err());
+        assert!(DeployManifest::stack_service_specs(
+            "services:\n  web:\n    image: nginx\n",
+            " "
+        )
+        .is_err());
     }
 }

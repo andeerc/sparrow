@@ -12,7 +12,7 @@ use sparrow_api::init_cluster_with_vault;
 use sparrow_core::autoscale::AutoscaleEngine;
 use sparrow_core::cli::{
     AlertAction, AutoscaleAction, Cli, ClusterAction, Command, ConfigAction, NetworkAction,
-    NodeAction, SecretAction, ServiceAction, UpdateAction,
+    NodeAction, SecretAction, ServiceAction, StackAction, UpdateAction,
 };
 use sparrow_core::config::SparrowConfig;
 use sparrow_core::state::StateStore;
@@ -178,6 +178,10 @@ async fn main() -> anyhow::Result<()> {
                 &cluster_state,
             )
             .await?
+        }
+
+        Command::Stack { action } => {
+            handle_stack(action, &state, &cluster_state, &config).await?
         }
 
         // ── Node Commands (Fase 2) ──
@@ -368,6 +372,141 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+async fn handle_stack(
+    action: StackAction,
+    state: &StateStore,
+    cluster_state: &Option<sparrow_api::SharedAppState>,
+    config: &SparrowConfig,
+) -> anyhow::Result<()> {
+    match action {
+        StackAction::Deploy { file, stack_name } => {
+            let yaml = std::fs::read_to_string(&file)
+                .map_err(|e| anyhow::anyhow!("failed to read stack manifest '{file}': {e}"))?;
+            let services = sparrow_core::deploy::DeployManifest::stack_service_specs(
+                &yaml,
+                &stack_name,
+            )?;
+            let request = sparrow_api::applier::request(
+                &stack_name,
+                sparrow_api::applier::OP_UPSERT_STACK,
+                serde_json::to_value(&services)?,
+            );
+            submit_stack_request(state, cluster_state, config, request).await?;
+            println!(
+                "Stack '{stack_name}' deployed with {} service(s)",
+                services.len()
+            );
+        }
+        StackAction::Ls => {
+            let mut stacks = std::collections::BTreeMap::<String, Vec<ServiceSpec>>::new();
+            for service in state.list_services()? {
+                if let Some(stack_name) = service.labels.get("sparrow.stack") {
+                    stacks
+                        .entry(stack_name.clone())
+                        .or_default()
+                        .push(service);
+                }
+            }
+            if stacks.is_empty() {
+                println!("No stacks deployed");
+            } else {
+                for (stack_name, mut services) in stacks {
+                    services.sort_by(|left, right| left.name.cmp(&right.name));
+                    println!("{stack_name}");
+                    for service in services {
+                        println!(
+                            "  {}\t{} replica(s)\t{}",
+                            service.name, service.desired_replicas, service.image
+                        );
+                    }
+                }
+            }
+        }
+        StackAction::Remove { stack_name } => {
+            let request = sparrow_api::applier::request(
+                &stack_name,
+                sparrow_api::applier::OP_DELETE_STACK,
+                serde_json::json!({ "stack_name": stack_name }),
+            );
+            submit_stack_request(state, cluster_state, config, request).await?;
+            println!("Stack '{stack_name}' removal applied");
+        }
+    }
+    Ok(())
+}
+
+async fn submit_stack_request(
+    state: &StateStore,
+    cluster_state: &Option<sparrow_api::SharedAppState>,
+    config: &SparrowConfig,
+    request: sparrow_raft::RaftRequest,
+) -> anyhow::Result<()> {
+    if let Some(app_state) = cluster_state {
+        let cluster = app_state.raft_cluster.read().await.clone();
+        if let Some(cluster) = cluster {
+            let response = cluster.propose(request).await?;
+            if !response.success {
+                anyhow::bail!(
+                    "stack transaction rejected by Raft: {}",
+                    response.error.unwrap_or_else(|| "unknown error".to_string())
+                );
+            }
+            return Ok(());
+        }
+    }
+
+    if config.cluster.raft_port.is_none() {
+        return sparrow_api::applier::apply_request(state, &request);
+    }
+
+    let listen = config
+        .api
+        .listen
+        .trim_start_matches("http://")
+        .trim_start_matches("https://");
+    let listen = if let Some(port) = listen.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = listen.strip_prefix("[::]:") {
+        format!("[::1]:{port}")
+    } else {
+        listen.to_string()
+    };
+    let scheme = if config.api.tls_cert.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let stack_name = &request.service_id;
+    if stack_name.is_empty()
+        || !stack_name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        anyhow::bail!("stack name may contain only ASCII letters, digits, '-', '_' and '.'");
+    }
+    let url = format!("{scheme}://{listen}/api/v1/stacks/{stack_name}");
+
+    let mut client_builder = reqwest::Client::builder();
+    if let Some(cert_path) = config.api.tls_cert.as_deref() {
+        let pem = std::fs::read(cert_path)?;
+        client_builder = client_builder.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+    }
+    let client = client_builder.build()?;
+    let mut api_request = match request.operation.as_str() {
+        sparrow_api::applier::OP_UPSERT_STACK => {
+            let services: Vec<ServiceSpec> = serde_json::from_slice(&request.payload)?;
+            client.post(&url).json(&services)
+        }
+        sparrow_api::applier::OP_DELETE_STACK => client.delete(&url),
+        operation => anyhow::bail!("unsupported stack operation '{operation}'"),
+    };
+    if let Some(token) = config.api.auth_token.as_deref() {
+        api_request = api_request.bearer_auth(token);
+    }
+    api_request.send().await?.error_for_status()?;
     Ok(())
 }
 

@@ -271,6 +271,10 @@ pub async fn start_api(
         .route("/api/v1/services/{id}", get(service_get))
         .route("/api/v1/services/{id}", delete(service_delete))
         .route("/api/v1/services/{id}/scale", post(service_scale))
+        .route(
+            "/api/v1/stacks/{name}",
+            post(stack_deploy).delete(stack_delete),
+        )
         .route("/api/v1/services/{id}/logs", get(service_logs))
         .route(
             "/api/v1/services/{id}/logs/stream",
@@ -1129,6 +1133,78 @@ async fn service_delete(
         return Err(SparrowError::ServiceNotFound(id).into());
     }
     Ok(Json(serde_json::json!({"removed": removed})))
+}
+
+async fn stack_deploy(
+    State(state): State<SharedAppState>,
+    axum::extract::Path(stack_name): axum::extract::Path<String>,
+    Json(services): Json<Vec<sparrow_core::ServiceSpec>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if stack_name.trim().is_empty() || services.is_empty() {
+        return Err(SparrowError::InvalidArgument(
+            "stack name and at least one service are required".to_string(),
+        )
+        .into());
+    }
+    let service_prefix = format!("{stack_name}_");
+    for service in &services {
+        if !service.name.starts_with(service_prefix.as_str())
+            || service.labels.get("sparrow.stack") != Some(&stack_name)
+        {
+            return Err(SparrowError::InvalidArgument(format!(
+                "service '{}' is not namespaced under stack '{stack_name}'",
+                service.name
+            ))
+            .into());
+        }
+    }
+    let request = crate::applier::request(
+        &stack_name,
+        crate::applier::OP_UPSERT_STACK,
+        serde_json::to_value(&services)
+            .map_err(|e| SparrowError::Internal(format!("serialize stack: {e}")))?,
+    );
+    if replicate_or_none(&state, request).await?.is_none() {
+        let store = state.state_store.as_ref().ok_or_else(store_unavailable)?;
+        store
+            .upsert_services_atomic(&services)
+            .map_err(|e| SparrowError::Internal(format!("deploy stack: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({
+        "stack": stack_name,
+        "services": services.len(),
+        "deployed": true,
+    })))
+}
+
+async fn stack_delete(
+    State(state): State<SharedAppState>,
+    axum::extract::Path(stack_name): axum::extract::Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if stack_name.trim().is_empty() {
+        return Err(SparrowError::InvalidArgument("stack name is required".to_string()).into());
+    }
+    let store = state.state_store.as_ref().ok_or_else(store_unavailable)?;
+    let existing = store
+        .list_services()
+        .map_err(|e| SparrowError::Internal(format!("list stack services: {e}")))?
+        .iter()
+        .filter(|service| service.labels.get("sparrow.stack") == Some(&stack_name))
+        .count();
+    let request = crate::applier::request(
+        &stack_name,
+        crate::applier::OP_DELETE_STACK,
+        serde_json::json!({ "stack_name": stack_name }),
+    );
+    if replicate_or_none(&state, request).await?.is_none() {
+        store
+            .delete_stack_services(&stack_name)
+            .map_err(|e| SparrowError::Internal(format!("delete stack: {e}")))?;
+    }
+    Ok(Json(serde_json::json!({
+        "stack": stack_name,
+        "removed_services": existing,
+    })))
 }
 
 #[derive(Deserialize)]

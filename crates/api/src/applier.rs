@@ -246,11 +246,7 @@ mod tests {
             replica_seq: 1,
             node_id: 4,
         };
-        let req = request(
-            "",
-            OP_SET_PLACEMENTS,
-            serde_json::json!([placement]),
-        );
+        let req = request("", OP_SET_PLACEMENTS, serde_json::json!([placement]));
 
         apply_request(&store, &req).unwrap();
         assert_eq!(store.task_placements_for_node(4).unwrap().len(), 1);

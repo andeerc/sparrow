@@ -298,7 +298,10 @@ impl PodmanRuntime {
     }
 
     /// List containers owned by the distributed reconciler on one node.
-    pub async fn list_managed_containers(&self, node_id: u64) -> anyhow::Result<Vec<ManagedContainer>> {
+    pub async fn list_managed_containers(
+        &self,
+        node_id: u64,
+    ) -> anyhow::Result<Vec<ManagedContainer>> {
         let node_label = format!("label=sparrow.node-id={node_id}");
         let output = tokio::process::Command::new("podman")
             .args([
@@ -315,7 +318,10 @@ impl PodmanRuntime {
             .await?;
 
         if !output.status.success() {
-            anyhow::bail!("podman ps failed: {}", String::from_utf8_lossy(&output.stderr));
+            anyhow::bail!(
+                "podman ps failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);

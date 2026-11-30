@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
+use openraft::async_runtime::WatchReceiver;
 use openraft::raft::{
     AppendEntriesRequest, AppendEntriesResponse, SnapshotResponse, VoteRequest, VoteResponse,
 };
-use openraft::async_runtime::WatchReceiver;
-use openraft::Instant;
 use openraft::type_config::alias::{SnapshotMetaOf, VoteOf};
+use openraft::Instant;
 use openraft::{BasicNode, Config, Raft};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;

@@ -175,8 +175,14 @@ pub async fn reconcile_once(
         .into_iter()
         .filter_map(|placement| {
             let service = services.get(&placement.service_id)?;
-            (placement.replica_seq > 0 && placement.replica_seq <= service.desired_replicas)
-                .then(|| ((placement.service_id, placement.replica_seq), service.clone()))
+            (placement.replica_seq > 0 && placement.replica_seq <= service.desired_replicas).then(
+                || {
+                    (
+                        (placement.service_id, placement.replica_seq),
+                        service.clone(),
+                    )
+                },
+            )
         })
         .collect();
     let desired_names: HashSet<_> = desired
@@ -285,13 +291,24 @@ mod tests {
             self.containers.lock().unwrap().remove(name);
             Ok(())
         }
-        async fn start_replica(&self, service: &ServiceSpec, _node_id: u64, seq: u32) -> anyhow::Result<()> {
+        async fn start_replica(
+            &self,
+            service: &ServiceSpec,
+            _node_id: u64,
+            seq: u32,
+        ) -> anyhow::Result<()> {
             let name = format!("{}-{seq}", service.name);
             self.starts.lock().unwrap().push(name.clone());
-            self.containers.lock().unwrap().insert(name.clone(), ManagedContainer {
-                name, service_id: service.id.clone(), replica_seq: seq,
-                image: service.image.clone(), running: true,
-            });
+            self.containers.lock().unwrap().insert(
+                name.clone(),
+                ManagedContainer {
+                    name,
+                    service_id: service.id.clone(),
+                    replica_seq: seq,
+                    image: service.image.clone(),
+                    running: true,
+                },
+            );
             Ok(())
         }
     }
@@ -310,23 +327,40 @@ mod tests {
     fn least_allocated_placement_spreads_and_retains_healthy_tasks() {
         let mut a = ServiceSpec::new("a", "nginx");
         a.desired_replicas = 3;
-        let current = vec![TaskPlacement { service_id: a.id.clone(), replica_seq: 1, node_id: 2 }];
+        let current = vec![TaskPlacement {
+            service_id: a.id.clone(),
+            replica_seq: 1,
+            node_id: 2,
+        }];
         let plan = plan_placements(&[a.clone()], &[3, 2], &current);
         assert_eq!(plan[0].node_id, 2);
-        assert_eq!(plan.iter().map(|p| p.node_id).collect::<HashSet<_>>().len(), 2);
+        assert_eq!(
+            plan.iter().map(|p| p.node_id).collect::<HashSet<_>>().len(),
+            2
+        );
     }
 
     #[tokio::test]
     async fn reconciler_recovers_crash_and_removes_stale_assignments() {
         let (_dir, store, service) = setup();
-        store.replace_task_placements(&[TaskPlacement {
-            service_id: service.id.clone(), replica_seq: 1, node_id: 7,
-        }]).unwrap();
+        store
+            .replace_task_placements(&[TaskPlacement {
+                service_id: service.id.clone(),
+                replica_seq: 1,
+                node_id: 7,
+            }])
+            .unwrap();
         let runtime = FakeRuntime::default();
         reconcile_once(&store, &runtime, 7).await.unwrap();
         assert_eq!(runtime.starts.lock().unwrap().len(), 1);
         let name = format!("{}-1", service.name);
-        runtime.containers.lock().unwrap().get_mut(&name).unwrap().running = false;
+        runtime
+            .containers
+            .lock()
+            .unwrap()
+            .get_mut(&name)
+            .unwrap()
+            .running = false;
         reconcile_once(&store, &runtime, 7).await.unwrap();
         assert_eq!(runtime.starts.lock().unwrap().len(), 2);
         store.replace_task_placements(&[]).unwrap();
@@ -334,11 +368,19 @@ mod tests {
         assert!(runtime.containers.lock().unwrap().is_empty());
     }
 
-    struct FakeCluster { leader: u64, nodes: Vec<u64>, store: Arc<StateStore> }
+    struct FakeCluster {
+        leader: u64,
+        nodes: Vec<u64>,
+        store: Arc<StateStore>,
+    }
     #[async_trait]
     impl ClusterScheduler for FakeCluster {
-        async fn leader_id(&self) -> Option<u64> { Some(self.leader) }
-        async fn healthy_node_ids(&self) -> Vec<u64> { self.nodes.clone() }
+        async fn leader_id(&self) -> Option<u64> {
+            Some(self.leader)
+        }
+        async fn healthy_node_ids(&self) -> Vec<u64> {
+            self.nodes.clone()
+        }
         async fn commit_placements(&self, p: &[TaskPlacement]) -> anyhow::Result<()> {
             self.store.replace_task_placements(p)?;
             Ok(())
@@ -349,9 +391,17 @@ mod tests {
     async fn scheduler_commits_only_from_leader_and_persists_placement() {
         let (_dir, store, _service) = setup();
         let store = Arc::new(store);
-        let follower = FakeCluster { leader: 2, nodes: vec![1, 2], store: store.clone() };
+        let follower = FakeCluster {
+            leader: 2,
+            nodes: vec![1, 2],
+            store: store.clone(),
+        };
         assert!(!schedule_once(&store, &follower, 1).await.unwrap());
-        let leader = FakeCluster { leader: 1, nodes: vec![1, 2], store: store.clone() };
+        let leader = FakeCluster {
+            leader: 1,
+            nodes: vec![1, 2],
+            store: store.clone(),
+        };
         assert!(schedule_once(&store, &leader, 1).await.unwrap());
         assert_eq!(store.list_task_placements().unwrap().len(), 1);
         assert!(!schedule_once(&store, &leader, 1).await.unwrap());

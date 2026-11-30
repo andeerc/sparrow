@@ -249,35 +249,30 @@ async fn metrics(State(state): State<SharedAppState>) -> String {
     output
 }
 
-pub async fn start_api(
-    state: SharedAppState,
-    listen: &str,
-    tls_cert: Option<&str>,
-    tls_key: Option<&str>,
-) -> anyhow::Result<()> {
-    let app = Router::<SharedAppState>::new()
+fn api_routes() -> Router<SharedAppState> {
+    Router::<SharedAppState>::new()
         .route("/health", get(health))
         .route("/api/v1/health", get(health))
         .route("/api/v1/nodes", get(list_nodes))
-        .route("/api/v1/nodes/{id}/heartbeat", post(heartbeat_handler))
+        .route("/api/v1/nodes/:id/heartbeat", post(heartbeat_handler))
         .route("/api/v1/cluster/status", get(cluster_status))
         .route("/api/v1/proxy/routes", get(proxy_list))
         .route("/api/v1/proxy/routes", post(proxy_add))
-        .route("/api/v1/proxy/routes/{domain}", delete(proxy_remove))
+        .route("/api/v1/proxy/routes/:domain", delete(proxy_remove))
         .route("/api/v1/autoscale", get(autoscale_list))
         .route("/api/v1/autoscale", post(autoscale_set))
-        .route("/api/v1/autoscale/{service_id}", delete(autoscale_remove))
+        .route("/api/v1/autoscale/:service_id", delete(autoscale_remove))
         .route("/api/v1/services", get(service_list))
-        .route("/api/v1/services/{id}", get(service_get))
-        .route("/api/v1/services/{id}", delete(service_delete))
-        .route("/api/v1/services/{id}/scale", post(service_scale))
+        .route("/api/v1/services/:id", get(service_get))
+        .route("/api/v1/services/:id", delete(service_delete))
+        .route("/api/v1/services/:id/scale", post(service_scale))
         .route(
-            "/api/v1/stacks/{name}",
+            "/api/v1/stacks/:name",
             post(stack_deploy).delete(stack_delete),
         )
-        .route("/api/v1/services/{id}/logs", get(service_logs))
+        .route("/api/v1/services/:id/logs", get(service_logs))
         .route(
-            "/api/v1/services/{id}/logs/stream",
+            "/api/v1/services/:id/logs/stream",
             get(service_logs_stream),
         )
         .route("/metrics", get(metrics))
@@ -290,12 +285,21 @@ pub async fn start_api(
         .route("/raft/add_learner", post(raft_add_learner))
         .route("/raft/promote", post(raft_promote))
         .route("/api/v1/secrets", get(secret_list))
-        .route("/api/v1/secrets/{name}", get(secret_get))
-        .route("/api/v1/secrets/{name}", post(secret_set))
-        .route("/api/v1/secrets/{name}", delete(secret_delete))
+        .route("/api/v1/secrets/:name", get(secret_get))
+        .route("/api/v1/secrets/:name", post(secret_set))
+        .route("/api/v1/secrets/:name", delete(secret_delete))
         .route("/ws/dashboard", get(ws_dashboard_handler))
         .merge(dashboard::routes())
         .fallback(proxy::handle_proxy)
+}
+
+pub async fn start_api(
+    state: SharedAppState,
+    listen: &str,
+    tls_cert: Option<&str>,
+    tls_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let app = api_routes()
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_check,
@@ -1540,6 +1544,93 @@ mod logs_tests {
         spec.desired_replicas = 1;
         store.create_service(&spec).unwrap();
         init_cluster_with_vault("t", "n", "127.0.0.1:7443", None, None, None, Some(store))
+    }
+
+    async fn send_test_request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8(response).unwrap();
+        let (headers, response_body) = response.split_once("\r\n\r\n").unwrap();
+        let status = headers
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, serde_json::from_str(response_body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn stack_routes_match_and_extract_stack_name_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let database_path = dir.path().join("api-stack-routing.db");
+        let store = Arc::new(StateStore::new(database_path.to_str().unwrap()).unwrap());
+        let state = init_cluster_with_vault(
+            "t",
+            "n",
+            "127.0.0.1:7443",
+            None,
+            None,
+            None,
+            Some(store),
+        );
+        let router = api_routes()
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                rate_limit_check,
+            ))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+
+        let services = sparrow_core::deploy::DeployManifest::stack_service_specs(
+            "services:\n  web:\n    image: nginx\n",
+            "demo",
+        )
+        .unwrap();
+        let body = serde_json::to_string(&services).unwrap();
+        let (post_status, post_body) =
+            send_test_request(address, "POST", "/api/v1/stacks/demo", &body).await;
+        assert_eq!(post_status, StatusCode::OK.as_u16());
+        assert_eq!(post_body["stack"], "demo");
+
+        let (delete_status, delete_body) =
+            send_test_request(address, "DELETE", "/api/v1/stacks/demo", "").await;
+        assert_eq!(delete_status, StatusCode::OK.as_u16());
+        assert_eq!(delete_body["stack"], "demo");
+        assert_eq!(delete_body["removed_services"], 1);
+
+        let _ = shutdown_tx.send(());
+        server.await.unwrap();
     }
 
     #[tokio::test]

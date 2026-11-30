@@ -2549,9 +2549,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sparrow-proto",
- "thiserror 2.0.18",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2568,7 +2566,6 @@ name = "sparrow-raft"
 version = "0.10.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "base64",
  "bincode",
  "futures-util",
@@ -2582,7 +2579,6 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
- "sparrow-proto",
  "tokio",
  "tracing",
  "x509-parser",

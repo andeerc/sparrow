@@ -122,7 +122,9 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    if podman_ok {
+    // The legacy scaler treats every desired replica as local. Keep it limited
+    // to the long-running single-node MCP mode; clustered nodes use the scheduler.
+    if podman_ok && should_start_legacy_maintenance(&cli.command, config.cluster.raft_port) {
         let hc_state = Arc::clone(&state);
         let hc_runtime = Arc::clone(&runtime);
         let hc_data_dir = data_dir.clone();
@@ -2291,6 +2293,10 @@ async fn health_check_loop(
     }
 }
 
+fn should_start_legacy_maintenance(command: &Command, raft_port: Option<u16>) -> bool {
+    raft_port.is_none() && matches!(command, Command::Mcp { .. })
+}
+
 fn format_cpu(cpu: f64) -> String {
     if cpu == 0.0 {
         "-".to_string()
@@ -2392,7 +2398,28 @@ fn print_table(headers: &[&str], rows: Vec<Vec<String>>) {
 
 #[cfg(test)]
 mod cluster_address_tests {
-    use super::address_with_port;
+    use super::{address_with_port, should_start_legacy_maintenance};
+    use sparrow_core::cli::{ClusterAction, Command, StackAction};
+
+    #[test]
+    fn legacy_maintenance_only_runs_for_single_node_mcp_server() {
+        let mcp_command = Command::Mcp {
+            port: 3000,
+            host: "127.0.0.1".to_string(),
+            stdio: false,
+        };
+        let cluster_status = Command::Cluster {
+            action: ClusterAction::Status,
+        };
+        let stack_list = Command::Stack {
+            action: StackAction::Ls,
+        };
+
+        assert!(should_start_legacy_maintenance(&mcp_command, None));
+        assert!(!should_start_legacy_maintenance(&mcp_command, Some(7444)));
+        assert!(!should_start_legacy_maintenance(&cluster_status, None));
+        assert!(!should_start_legacy_maintenance(&stack_list, None));
+    }
 
     #[test]
     fn address_with_port_supports_hostnames_and_ipv6() {

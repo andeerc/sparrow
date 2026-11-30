@@ -63,12 +63,11 @@ impl PodmanRuntime {
         cmd.arg("run")
             .arg("-d")
             .arg("--name")
-            .arg(name)
-            .arg("--label")
-            .arg(format!(
-                "sparrow.service={}",
-                name.split('-').next().unwrap_or(name)
-            ));
+            .arg(name);
+
+        for label in build_podman_labels(name, labels) {
+            cmd.arg("--label").arg(label);
+        }
 
         for port in ports {
             cmd.arg("-p").arg(format!(
@@ -84,10 +83,6 @@ impl PodmanRuntime {
 
         for (k, v) in env {
             cmd.arg("-e").arg(format!("{}={}", k, v));
-        }
-
-        for (k, v) in labels {
-            cmd.arg("--label").arg(format!("{}.{}={}", "sparrow", k, v));
         }
 
         for vol in volumes {
@@ -431,4 +426,73 @@ fn parse_number_unit(s: &str) -> Option<(f64, String)> {
     let num: f64 = s[..num_end].parse().ok()?;
     let unit = s[num_end..].trim().to_string();
     Some((num, unit))
+}
+
+fn build_podman_labels(name: &str, labels: &HashMap<String, String>) -> Vec<String> {
+    let has_service_label = labels
+        .keys()
+        .any(|key| podman_label_name(key) == "sparrow.service");
+    let mut podman_labels =
+        Vec::with_capacity(labels.len() + if has_service_label { 0 } else { 1 });
+
+    if !has_service_label {
+        let service_name = name.split('-').next().unwrap_or(name);
+        podman_labels.push(format!("sparrow.service={service_name}"));
+    }
+
+    podman_labels.extend(labels.iter().map(|(key, value)| {
+        format!("{}={value}", podman_label_name(key))
+    }));
+    podman_labels
+}
+
+fn podman_label_name(key: &str) -> String {
+    if key.starts_with("sparrow.") {
+        key.to_string()
+    } else {
+        format!("sparrow.{key}")
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use std::collections::HashMap;
+
+    use super::build_podman_labels;
+
+    #[test]
+    fn preserves_sparrow_prefix_and_prefixes_user_labels_once() {
+        let labels = HashMap::from([
+            ("sparrow.managed-by".to_string(), "sparrow".to_string()),
+            ("sparrow.node-id".to_string(), "1".to_string()),
+            ("team".to_string(), "platform".to_string()),
+        ]);
+
+        let podman_labels = build_podman_labels("demo_web-1", &labels);
+
+        assert!(podman_labels.contains(&"sparrow.managed-by=sparrow".to_string()));
+        assert!(podman_labels.contains(&"sparrow.node-id=1".to_string()));
+        assert!(podman_labels.contains(&"sparrow.team=platform".to_string()));
+        assert!(!podman_labels
+            .iter()
+            .any(|label| label.starts_with("sparrow.sparrow.")));
+    }
+
+    #[test]
+    fn user_service_label_is_not_overwritten_by_generated_label() {
+        let labels = HashMap::from([("service".to_string(), "custom-service".to_string())]);
+
+        let podman_labels = build_podman_labels("demo_web-1", &labels);
+
+        assert_eq!(podman_labels, vec!["sparrow.service=custom-service"]);
+    }
+
+    #[test]
+    fn generates_default_service_label_when_missing() {
+        let labels = HashMap::new();
+
+        let podman_labels = build_podman_labels("demo_web-1", &labels);
+
+        assert_eq!(podman_labels, vec!["sparrow.service=demo_web"]);
+    }
 }

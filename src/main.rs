@@ -598,6 +598,7 @@ async fn handle_config(action: &ConfigAction, config_path: &Path) -> anyhow::Res
 
 // ── Cluster Handler ──
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_cluster(
     action: ClusterAction,
     state: &Arc<StateStore>,

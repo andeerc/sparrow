@@ -60,10 +60,7 @@ impl PodmanRuntime {
             // Rootless is default behavior
         }
 
-        cmd.arg("run")
-            .arg("-d")
-            .arg("--name")
-            .arg(name);
+        cmd.arg("run").arg("-d").arg("--name").arg(name);
 
         for label in build_podman_labels(name, labels) {
             cmd.arg("--label").arg(label);
@@ -440,9 +437,11 @@ fn build_podman_labels(name: &str, labels: &HashMap<String, String>) -> Vec<Stri
         podman_labels.push(format!("sparrow.service={service_name}"));
     }
 
-    podman_labels.extend(labels.iter().map(|(key, value)| {
-        format!("{}={value}", podman_label_name(key))
-    }));
+    podman_labels.extend(
+        labels
+            .iter()
+            .map(|(key, value)| format!("{}={value}", podman_label_name(key))),
+    );
     podman_labels
 }
 

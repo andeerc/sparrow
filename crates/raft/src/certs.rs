@@ -221,9 +221,7 @@ pub fn mint_node_cert_from_ca_pem(
         for attr in rdn.iter() {
             let dn_type = if attr.attr_type() == &x509_parser::oid_registry::OID_X509_COMMON_NAME {
                 DnType::CommonName
-            } else if attr.attr_type()
-                == &x509_parser::oid_registry::OID_X509_ORGANIZATION_NAME
-            {
+            } else if attr.attr_type() == &x509_parser::oid_registry::OID_X509_ORGANIZATION_NAME {
                 DnType::OrganizationName
             } else {
                 anyhow::bail!("unsupported CA subject attribute");
@@ -361,12 +359,9 @@ mod token_tests {
                 .expect("generated joiner certificate should parse");
         assert_eq!(joiner_x509.issuer().as_raw(), ca_x509.subject().as_raw());
 
-        let server_config = server_config_from_pem(
-            &ca_pem,
-            &leader_bundle.cert_pem,
-            &leader_bundle.key_pem,
-        )
-        .unwrap();
+        let server_config =
+            server_config_from_pem(&ca_pem, &leader_bundle.cert_pem, &leader_bundle.key_pem)
+                .unwrap();
         let mut roots = RootCertStore::empty();
         roots.add(load_pem_cert(&ca_pem).unwrap()).unwrap();
         let client_cert = vec![load_pem_cert(&joiner_bundle.cert_pem).unwrap()];

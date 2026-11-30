@@ -332,9 +332,8 @@ impl StateStore {
         conn: &Connection,
         service_id: &str,
     ) -> anyhow::Result<std::collections::HashMap<String, String>> {
-        let mut stmt = conn.prepare(
-            "SELECT key, value FROM service_labels WHERE service_id = ?1 ORDER BY key",
-        )?;
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM service_labels WHERE service_id = ?1 ORDER BY key")?;
         let labels = stmt
             .query_map(params![service_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -434,9 +433,8 @@ impl StateStore {
         let result = (|| -> anyhow::Result<()> {
             for requested in specs {
                 let existing = {
-                    let mut stmt = conn.prepare(
-                        "SELECT id FROM services WHERE id = ?1 OR name = ?2 LIMIT 1",
-                    )?;
+                    let mut stmt =
+                        conn.prepare("SELECT id FROM services WHERE id = ?1 OR name = ?2 LIMIT 1")?;
                     let mut rows = stmt.query(params![requested.id, requested.name])?;
                     rows.next()?
                         .map(|row| row.get::<_, String>(0))
@@ -1487,7 +1485,10 @@ mod tests {
             .unwrap();
         let found = store.get_service(&web.name).unwrap().unwrap();
         let original_id = found.id.clone();
-        assert_eq!(found.labels.get("sparrow.stack").map(String::as_str), Some("demo"));
+        assert_eq!(
+            found.labels.get("sparrow.stack").map(String::as_str),
+            Some("demo")
+        );
 
         let mut updated_web = make_spec("demo_web", "nginx:1.27", 3);
         updated_web

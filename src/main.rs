@@ -180,9 +180,7 @@ async fn main() -> anyhow::Result<()> {
             .await?
         }
 
-        Command::Stack { action } => {
-            handle_stack(action, &state, &cluster_state, &config).await?
-        }
+        Command::Stack { action } => handle_stack(action, &state, &cluster_state, &config).await?,
 
         // ── Node Commands (Fase 2) ──
         Command::Node { action } => handle_node(action, &state, &cluster_state).await?,
@@ -385,10 +383,8 @@ async fn handle_stack(
         StackAction::Deploy { file, stack_name } => {
             let yaml = std::fs::read_to_string(&file)
                 .map_err(|e| anyhow::anyhow!("failed to read stack manifest '{file}': {e}"))?;
-            let services = sparrow_core::deploy::DeployManifest::stack_service_specs(
-                &yaml,
-                &stack_name,
-            )?;
+            let services =
+                sparrow_core::deploy::DeployManifest::stack_service_specs(&yaml, &stack_name)?;
             let request = sparrow_api::applier::request(
                 &stack_name,
                 sparrow_api::applier::OP_UPSERT_STACK,
@@ -404,10 +400,7 @@ async fn handle_stack(
             let mut stacks = std::collections::BTreeMap::<String, Vec<ServiceSpec>>::new();
             for service in state.list_services()? {
                 if let Some(stack_name) = service.labels.get("sparrow.stack") {
-                    stacks
-                        .entry(stack_name.clone())
-                        .or_default()
-                        .push(service);
+                    stacks.entry(stack_name.clone()).or_default().push(service);
                 }
             }
             if stacks.is_empty() {
@@ -451,7 +444,9 @@ async fn submit_stack_request(
             if !response.success {
                 anyhow::bail!(
                     "stack transaction rejected by Raft: {}",
-                    response.error.unwrap_or_else(|| "unknown error".to_string())
+                    response
+                        .error
+                        .unwrap_or_else(|| "unknown error".to_string())
                 );
             }
             return Ok(());

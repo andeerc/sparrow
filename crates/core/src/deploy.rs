@@ -801,10 +801,9 @@ services:
     fn test_stack_manifest_rejects_invalid_yaml_and_empty_stack_name() {
         assert!(DeployManifest::stack_service_specs("services: [", "demo").is_err());
         assert!(DeployManifest::stack_service_specs("services: {}", "demo").is_err());
-        assert!(DeployManifest::stack_service_specs(
-            "services:\n  web:\n    image: nginx\n",
-            " "
-        )
-        .is_err());
+        assert!(
+            DeployManifest::stack_service_specs("services:\n  web:\n    image: nginx\n", " ")
+                .is_err()
+        );
     }
 }

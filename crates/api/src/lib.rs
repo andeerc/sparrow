@@ -271,10 +271,7 @@ fn api_routes() -> Router<SharedAppState> {
             post(stack_deploy).delete(stack_delete),
         )
         .route("/api/v1/services/:id/logs", get(service_logs))
-        .route(
-            "/api/v1/services/:id/logs/stream",
-            get(service_logs_stream),
-        )
+        .route("/api/v1/services/:id/logs/stream", get(service_logs_stream))
         .route("/metrics", get(metrics))
         .route("/api/v1/alerts/channels", get(alert_channels_list))
         .route("/api/v1/alerts/channels", post(alert_channels_add))
@@ -1582,15 +1579,8 @@ mod logs_tests {
         let dir = tempfile::tempdir().unwrap();
         let database_path = dir.path().join("api-stack-routing.db");
         let store = Arc::new(StateStore::new(database_path.to_str().unwrap()).unwrap());
-        let state = init_cluster_with_vault(
-            "t",
-            "n",
-            "127.0.0.1:7443",
-            None,
-            None,
-            None,
-            Some(store),
-        );
+        let state =
+            init_cluster_with_vault("t", "n", "127.0.0.1:7443", None, None, None, Some(store));
         let router = api_routes()
             .layer(middleware::from_fn_with_state(
                 state.clone(),

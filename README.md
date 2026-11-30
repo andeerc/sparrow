@@ -1,355 +1,254 @@
-# Sparrow 🐦
+<div align="center">
 
-**Orquestrador de containers Rust + Podman — simples como Swarm, seguro como Podman, rápido como Rust.**
+# Sparrow
 
-Sparrow é um orquestrador multi-node que usa Podman como runtime de containers, com foco em simplicidade operacional, segurança rootless e performance. Preenche o gap entre Docker Swarm (abandonado) e Kubernetes (complexo demais).
+**Orquestrador de containers distribuído em Rust — simples como Docker Swarm, daemonless como Podman, nativo para agentes de IA.**
 
+[![CI](https://github.com/andeerc/sparrow/actions/workflows/ci.yml/badge.svg)](https://github.com/andeerc/sparrow/actions/workflows/ci.yml)
+[![Release](https://github.com/andeerc/sparrow/actions/workflows/release.yml/badge.svg)](https://github.com/andeerc/sparrow/actions/workflows/release.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-2021-orange.svg?logo=rust)](Cargo.toml)
+
+</div>
+
+---
+
+## Por que Sparrow?
+
+Equipes que saem de um único servidor enfrentam um salto desproporcional: **Kubernetes** entrega controle fino à custa de dezenas de componentes, consumo alto de RAM e complexidade operacional contínua; **Docker Swarm** exige um daemon privilegiado e perdeu fôlego de evolução; **Nomad** adiciona camadas externas para descoberta e roteamento HTTP.
+
+O **Sparrow** foi projetado para preencher esse espaço com **um único binário estático em Rust**:
+
+- **Sem daemon central de runtime (Podman nativo):** executa containers em `linux/amd64` e `linux/arm64` via CLI/systemd e Podman rootless ou rootful, sem depender do `dockerd`.
+- **Consenso embutido (Raft + SQLite):** o estado desejado do cluster, segredos cifrados em repouso e placements são replicados entre nós via Raft sobre **mTLS** (`:7444`), sem etcd ou Consul externos.
+- **Reconciliação automática:** se um container cair ou um nó ficar indisponível, o scheduler recalcula placements e os workers reconciliam réplicas automaticamente.
+- **Proxy HTTP dinâmico integrado (`:7445`):** roteia tráfego por hostname com base em labels (`sparrow.http.host`, `sparrow.http.port`) e balanceamento round-robin entre réplicas ativas.
+- **Operação assistida por IA via MCP:** servidor **Model Context Protocol** nativo (`sparrow mcp`) com 23 tools, 4 resources e 2 prompts para diagnóstico e deploy seguro por agentes.
+
+| Característica | Sparrow | Docker Swarm | Nomad |
+| :--- | :--- | :--- | :--- |
+| Binário único + zero dependências de control plane | Sim | Não (`dockerd`) | Parcial (requer Consul/proxy externo) |
+| Runtime daemonless / rootless | Sim (Podman) | Não | Via driver |
+| Consenso Raft com mTLS automático (`join-token`) | Sim | Sim | Sim |
+| Reverse proxy HTTP embutido por labels | Sim (`:7445`) | Não nativo (routing mesh L4) | Requer Traefik/Consul/Fabio |
+| Servidor MCP nativo para agentes de IA | Sim (`sparrow mcp`) | Não | Não |
+
+---
+
+## Arquitetura
+
+```mermaid
+flowchart TB
+    CLI["CLI / Dashboard / API HTTP (:7443)"] --> API
+    AI["Agente de IA (MCP :3000 / --stdio)"] --> MCP["sparrow mcp"]
+
+    subgraph Leader["Nó Leader (Control Plane)"]
+        API["Control Plane API (:7443)"]
+        RaftL["Raft Leader (:7444 mTLS)"]
+        Sched["Placement Scheduler"]
+        ProxyL["HTTP Reverse Proxy (:7445)"]
+        RecL["Local Reconciler"]
+        PodL["Podman Runtime"]
+        API --> RaftL
+        MCP --> RaftL
+        RaftL --> Sched
+        RaftL --> ProxyL
+        RaftL --> RecL --> PodL
+    end
+
+    subgraph Worker["Nó Worker (Cluster Member)"]
+        RaftW["Raft Member (:7444 mTLS)"]
+        ProxyW["HTTP Reverse Proxy (:7445)"]
+        RecW["Local Reconciler"]
+        PodW["Podman Runtime"]
+        RaftW --> ProxyW
+        RaftW --> RecW --> PodW
+    end
+
+    RaftL <-- "Raft RPC + Heartbeats (mTLS :7444)" --> RaftW
 ```
-Swarm (morto)                    K8s (complexo)
-     │                                │
-     └───────── Sparrow ──────────────┘
-                    │
-          Simplicidade do Swarm
-          + Segurança do Podman
-          + Velocidade do Rust
-          + Auto-scaling real
+
+### Portas padrão
+
+| Porta | Protocolo | Função |
+| :--- | :--- | :--- |
+| `7443` | HTTP | API REST de controle e Dashboard Web embutido |
+| `7444` | TCP / mTLS | Consenso Raft e comunicação segura entre nós do cluster |
+| `7445` | HTTP | Reverse proxy dinâmico para serviços com labels `sparrow.http.*` |
+| `3000` | HTTP / SSE | Servidor MCP (`sparrow mcp`, configurável ou via `--stdio`) |
+
+---
+
+## Quickstart em 60 segundos
+
+### 1. Instalar o Sparrow (Linux `amd64` ou `arm64`)
+
+Pré-requisito nos nós: `podman` instalado (`sudo apt-get install -y podman` ou `sudo dnf install -y podman`).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andeerc/sparrow/main/install.sh | sh
 ```
 
-## Stack
+O instalador detecta a arquitetura (`x86_64`/`aarch64`), valida o checksum `SHA-256` da release e instala o binário em `/usr/local/bin/sparrow` (ou `~/.local/bin/sparrow` caso rode sem privilégios).
 
-| Camada | Tecnologia |
-|---|---|
-| Linguagem | Rust (2021 edition) |
-| Runtime | Podman (daemonless, rootless) |
-| Cluster | Raft (openraft) |
-| API | CLI (clap) + HTTP (axum) + MCP (SSE) |
-| Métricas | Podman stats |
-| Estado | SQLite via rusqlite (WAL mode) |
-| Networking | Podman network proxy + hyper reverse proxy |
-| Frontend | Dashboard SPA (HTML/CSS/JS embutido) |
-| Alertas | Telegram Bot API + SMTP (lettre) |
-| Criptografia | AES-256-GCM (vault de secrets) |
+### 2. Iniciar o nó Leader
 
-## Estrutura do Projeto
+No primeiro servidor (`<LEADER_IP>` acessível pelos workers):
 
-```
-sparrow/
-├── Cargo.toml              # Workspace root
-├── src/main.rs             # CLI entrypoint + handlers + health check + autoscale
-├── crates/
-│   ├── proto/              # Tipos compartilhados (ServiceSpec, ContainerStatus, NodeSpec, etc.)
-│   ├── core/               # CLI, config, error, state store (SQLite), deploy YAML, autoscale, alerts, vault, crypto
-│   ├── podman/             # Podman runtime wrapper (run, rm, logs, inspect, stats)
-│   ├── raft/               # Raft consensus (openraft) — NodeId, storage, network, cluster init/join
-│   ├── api/                # API HTTP (axum) — cluster, nodes, proxy routes, autoscale, alerts, dashboard
-│   └── mcp/                # MCP server (SSE + JSON-RPC) — 19 tools, 2 resources
-├── docs/                   # Documentação completa
-└── .gitignore
+```sh
+sparrow cluster init \
+  --name prod \
+  --listen 0.0.0.0:7443 \
+  --advertise <LEADER_IP>:7444
 ```
 
-## Funcionalidades
+### 3. Gerar token e conectar um Worker
 
-| Categoria | O que faz |
-|---|---|
-| **Serviços** | `create`, `list`, `ps`, `inspect`, `scale`, `logs` (tail/follow), `rm`, `rolling update` |
-| **Cluster** | `init` (multi-node com Raft), `join`, `status`, `members` |
-| **Declarativo** | Deploy via YAML com autoscale incluso |
-| **Autoscale** | Auto-scaling por CPU/memória com cooldown, pause/resume |
-| **Rede** | Proxy reverso por domínio (porta 7444) |
-| **Alertas** | Telegram Bot API + Email SMTP |
-| **MCP** | Servidor SSE + JSON-RPC (19 tools, 2 resources) |
-| **Vault** | `sparrow secret set/get/list/rm` — AES-256-GCM, chave mestra em arquivo ou env var |
-| **Dashboard** | SPA dark theme embutido na porta 7443 |
-| **Update** | `sparrow update check` e `sparrow update install` via GitHub Releases |
-| **Saúde** | Health check loop (restarta containers falhos, escala se necessário) |
-| **Monitoramento** | Métricas Prometheus em `/metrics`, health check endpoints |
+No **Leader**, gere o token `SPARJOIN` para o próximo nó (com `node-id` único e endereço Raft do worker na porta `7444`):
 
-## CLI Reference
+```sh
+sparrow cluster join-token --node-id 2 --addr <WORKER_IP>:7444
+```
 
-```bash
-# Sparrow - Container orchestrator for Podman
-sparrow --help
+No **Worker**, execute o join usando o endereço Raft do Leader e o token emitido:
 
-# Service management
-# Exemplo 1: Container único com porta publicada e variáveis de ambiente
-sparrow service create \
-    --name myapp \
-    --image nginx \
-    --replicas 1 \
-    --port 80:80 \
-    --env PORT=80 \
-    --env APP_ENV=production \
-    --volume /host/data:/container/data:ro
+```sh
+sparrow cluster join <LEADER_IP>:7444 \
+  --listen <WORKER_IP>:7444 \
+  --token <SPARJOIN_TOKEN>
+```
 
-# Exemplo 2: Múltiplas réplicas usando rede interna e proxy reverso por domínio
-sparrow service create \
-    --name web \
-    --image nginx:alpine \
-    --replicas 3 \
-    --env PORT=80 \
-    --volume /srv/html:/usr/share/nginx/html \
-    --network mynet \
-    --domain app.exemplo.com
+Verifique os membros e o estado do quorum:
 
-sparrow service list
-sparrow service ps myapp
-sparrow service inspect myapp
-sparrow service scale myapp 5
-sparrow service logs myapp --tail 100
-sparrow service logs myapp --follow    # streaming real
-sparrow service rm myapp
-sparrow service update myapp --image nginx:latest --parallelism 2
-
-# Cluster (multi-node)
-sparrow cluster init --name prod --listen 0.0.0.0:7443   # daemon foreground: API 7443 + proxy 7444 + Raft mTLS
-sparrow cluster join-token --node-id 2 --addr 10.0.0.2:7443  # no líder: emite SPARJOIN.<id>.<ca>.<key>
-sparrow cluster join 10.0.0.1:7443 --token SPARJOIN...       # no joiner: sem copiar ca.pem
+```sh
 sparrow cluster status
 sparrow cluster members
-
-# Declarative deploy (YAML)
-sparrow deploy service.yaml
-
-# Networking
-sparrow network create mynet --subnet 10.88.0.0/16
-sparrow network list
-sparrow network rm mynet
-
-# Autoscale config
-sparrow autoscale set myapp --min 2 --max 10 --cpu-target 70
-sparrow autoscale status myapp
-sparrow autoscale pause myapp
-sparrow autoscale resume myapp
-
-# Alert channels (só telegram/email em v0.9.6)
-sparrow alert set ops telegram --bot-token ... --chat-id ...
-sparrow alert list
-sparrow alert history
-
-# MCP server (controle por IA)
-sparrow mcp
-
-# Update (via Codeberg releases)
-sparrow update check
-sparrow update install
-
-# Secrets Vault (AES-256-GCM)
-sparrow secret init                     # gerar chave mestra
-sparrow secret set myapp/DB_PWD "s3cr3t" # armazenar cifrado
-sparrow secret get myapp/DB_PWD          # descriptografar
-sparrow secret list                      # listar nomes (nunca decripta)
-sparrow secret rm myapp/DB_PWD           # remover
-
-# Status
-sparrow status
 ```
 
-### API HTTP (porta 7443)
+---
 
-```text
-GET    /health | /api/v1/health
-GET    /api/v1/nodes
-POST   /api/v1/nodes/{id}/heartbeat
-GET    /api/v1/cluster/status
-GET    /api/v1/services
-GET    /api/v1/services/{id}
-DELETE /api/v1/services/{id}
-POST   /api/v1/services/{id}/scale
-GET    /api/v1/services/{id}/logs[?tail=N]
-GET    /api/v1/services/{id}/logs/stream (SSE)
-GET    /api/v1/proxy/routes
-POST   /api/v1/proxy/routes
-DELETE /api/v1/proxy/routes/{domain}
-GET    /api/v1/autoscale
-POST   /api/v1/autoscale
-DELETE /api/v1/autoscale/{service_id}
-GET    /api/v1/alerts/channels
-POST   /api/v1/alerts/channels
-GET    /api/v1/alerts/events
-GET    /api/v1/secrets                   # listar secrets
-GET    /api/v1/secrets/{name}            # obter secret (decriptado)
-POST   /api/v1/secrets/{name}            # criar/atualizar secret
-DELETE /api/v1/secrets/{name}            # remover secret
-GET    /metrics                          # 3 gauges Prometheus
-GET    /ws/dashboard                     # WebSocket status (push 5s)
-POST   /raft/append_entries | /raft/vote | /raft/snapshot | /raft/add_learner | /raft/promote
-GET    /                       # Dashboard SPA
-```
+## Deploy declarativo (`sparrow.yml`) e Proxy HTTP
 
-### Reverse Proxy (porta 7444)
+O Sparrow aceita manifestos no formato Compose (`sparrow stack deploy`) e configura automaticamente o roteamento HTTP na porta `7445` a partir das labels do serviço (`sparrow.http.host`, `sparrow.http.port`, `sparrow.http.balance` e `sparrow.http.preferred-node`).
 
-Proxy HTTP puro por `Host` (`crates/api/src/proxy.rs`): lookup SQLite→memória,
-round-robin sobre IPs de containers Running, fallback `127.0.0.1`, rate-limit
-100 req/min por IP (→ 429). Sem TLS/ACME/path-routing/sticky/health-drain
-em v0.9.6 — ver [Guia do Reverse Proxy](docs/reverse-proxy.md).
-
-### MCP (porta 3000)
-
-Conexão SSE em `/sse`, mensagens JSON-RPC em `/messages` (`sparrow mcp [--host 127.0.0.1 --port 3000 --stdio]`).
-19 tools: list_services, get_service, list_nodes, scale_service, cluster_status,
-get_secret, list_secrets, set_secret, delete_secret, service_logs, service_ps,
-deploy_service, deploy_compose, remove_service, set_autoscale, remove_autoscale,
-proxy_add_route, proxy_remove_route, proxy_list_routes.
-Resources: sparrow://status, sparrow://logs/{service}.
-
-## Config
+Crie um arquivo `sparrow.yml`:
 
 ```yaml
-# ~/.config/sparrow/sparrow.yaml (SparrowConfig::default_path; cai para /etc/sparrow sem XDG)
-cluster:
-  name: sparrow
-  listen: 0.0.0.0:7443
-  raft_port: 7444
-  data_dir: /var/lib/sparrow
+services:
+  web:
+    image: docker.io/library/nginx:alpine
+    deploy:
+      replicas: 2
+    labels:
+      sparrow.http.host: app.exemplo.local
+      sparrow.http.port: "80"
+      sparrow.http.balance: least_workload
 
-runtime:
-  backend: podman
-  rootless: true
-
-logging:
-  level: info
-  format: plain
+  api:
+    image: ghcr.io/exemplo/api:latest
+    deploy:
+      replicas: 2
+    environment:
+      APP_ENV: production
+    labels:
+      sparrow.http.host: api.exemplo.local
+      sparrow.http.port: "8080"
+      sparrow.http.balance: round_robin
+      sparrow.http.preferred-node: "1,node-2"
 ```
 
-## Instalação
+> Políticas de balanceamento disponíveis em `sparrow.http.balance`: `round_robin` (padrão) e `least_workload` (distribui para nós saudáveis com menos placements agendados). `sparrow.http.preferred-node` aceita uma lista ordenada de IDs, hostnames ou IPs de nós preferenciais com fallback automático para os demais nós saudáveis.
 
-### Docker (GHCR)
+Faça o deploy da stack e acompanhe as réplicas:
 
-```bash
-docker pull ghcr.io/andeerc/sparrow:latest
-docker run --rm ghcr.io/andeerc/sparrow:latest --help
+```sh
+sparrow stack deploy -c sparrow.yml minha-stack
+sparrow stack ls
+sparrow service list
 ```
 
-### Installer (recomendado)
+Teste o roteamento pelo proxy integrado na porta `7445`:
 
-```bash
-curl -sfL https://raw.githubusercontent.com/andeerc/sparrow/main/install.sh | bash
+```sh
+curl -H "Host: app.exemplo.local" http://127.0.0.1:7445/
 ```
 
-Ou com systemd services:
+Para remover toda a stack quando não precisar mais:
 
-```bash
-curl -sfL https://raw.githubusercontent.com/andeerc/sparrow/main/install.sh | bash -s -- --systemd
+```sh
+sparrow stack rm minha-stack
 ```
 
-### Binário (Releases)
+---
 
-Baixe o binário da [última release](https://github.com/andeerc/sparrow/releases):
+## Integração nativa com IA (MCP Server)
 
-```bash
-# Linux x86_64 — baixa a última release
-curl -L -o sparrow $(curl -s -H "Accept: application/vnd.github+json" -H "User-Agent: sparrow-installer" https://api.github.com/repos/andeerc/sparrow/releases/latest | \
-  grep -o '"browser_download_url":"[^"]*x86_64-linux"' | cut -d'"' -f4)
-chmod +x sparrow
-sudo mv sparrow /usr/local/bin/
+O Sparrow expõe um servidor **Model Context Protocol (MCP)** compatível com Claude Code, Cursor, OpenCode e clientes JSON-RPC 2.0 via SSE ou `stdio`.
+
+```sh
+# Modo HTTP / SSE (padrão: 127.0.0.1:3000)
+sparrow mcp --host 127.0.0.1 --port 3000
+
+# Modo stdio (ideal para integração local em IDEs e agentes)
+sparrow mcp --stdio
 ```
 
-### Compilando da fonte
+### Primitivas expostas para agentes
 
-```bash
+- **Diagnóstico e guias operacionais:**
+  - `sparrow_get_guide` — procedimentos por tópico (`overview`, `architecture`, `stack_deploy`, `cluster_ops`, `monitoring`, `troubleshooting`, `manifest_syntax`)
+  - `sparrow_cluster_health` — leader atual, nós saudáveis, réplicas desejadas e alertas de drift
+  - `sparrow_inspect_placements` — alocação por nó e observações reais dos containers no Podman
+  - `sparrow_service_logs` — leitura de logs por serviço e réplica
+- **Gerenciamento de workloads, proxy e segredos:**
+  - `list_services`, `get_service`, `list_nodes`, `scale_service`, `cluster_status`, `service_logs`, `service_ps`
+  - `deploy_service`, `deploy_compose`, `remove_service`, `set_autoscale`, `remove_autoscale`
+  - `get_secret`, `list_secrets`, `set_secret`, `delete_secret`
+  - `proxy_add_route`, `proxy_remove_route`, `proxy_list_routes`
+- **MCP Resources & Prompts:**
+  - Resources: `sparrow://status`, `sparrow://logs/{service}`, `sparrow://guide`, `sparrow://guide/{topic}`
+  - Prompts: `sparrow_incident_triage`, `sparrow_stack_deploy`
+
+---
+
+## Compilando a partir do código-fonte
+
+Requer Rust toolchain (`edition 2021`) e `podman`:
+
+```sh
 git clone https://github.com/andeerc/sparrow.git
 cd sparrow
-cargo build --release
-./install.sh    # copia binário + configura completions + config
+cargo build --release --locked
+./target/release/sparrow --help
 ```
 
-## Pré-requisitos
+Para validar os testes unitários do workspace:
 
-- Linux + Podman ≥ 4.0 (`podman --version`)
-- Regra host-port: `--port` publica na porta do host — `--replicas > 1` com
-  `--port` é recusado (`src/main.rs:971`). Multi-réplica: omita `--port` e use
-  `--domain <dominio>` (proxy na porta 7444, round-robin).
-- `cluster init` sobe o daemon em foreground (API/dashboard 7443, proxy 7444,
-  Raft mTLS na `raft_port`).
-
-## Quickstart
-
-```bash
-# Ver instalação
-sparrow --help
-
-# Check podman
-podman --version
-
-# Run
-./target/release/sparrow status
-
-# Create a service (1 réplica com host port)
-./target/release/sparrow service create --name hello --image nginx:alpine --replicas 1 --port 80:80
-
-# Check containers
-./target/release/sparrow service ps hello
-
-# View logs
-./target/release/sparrow service logs hello --tail 20
-./target/release/sparrow service logs hello --follow
-
-# Multi-réplica via proxy (sem host port): 3 réplicas atrás de um domínio
-./target/release/sparrow service create --name web --image nginx:alpine --replicas 3 --domain web.local
-# → http://web.local:7444 (com `web.local` resolvendo para o host) cai no round-robin
-
-# Scale (posicional: NAME REPLICAS)
-./target/release/sparrow service scale hello 1
-
-# Deploy from YAML (subset: image, ports "H:T", environment, volumes bind,
-# networks, restart, deploy.replicas — resto falha alto)
-cat > service.yaml <<EOF
-apiVersion: sparrow/v1
-kind: Service
-metadata:
-  name: web
-spec:
-  image: nginx:alpine
-  replicas: 1
-  ports:
-    - published: 80
-      target: 80
-  autoscale:
-    min_replicas: 1
-    max_replicas: 10
-    cpu_target_percent: 70
-EOF
-./target/release/sparrow deploy service.yaml
-
-# Initialize cluster
-./target/release/sparrow cluster init --name prod --listen 0.0.0.0:7443
-# API now available at http://localhost:7443/
-# Dashboard at http://localhost:7443/
-
-# Remove
-./target/release/sparrow service rm hello
-
-# Secrets Vault (AES-256-GCM + Argon2id)
-./target/release/sparrow secret init
-./target/release/sparrow secret set staging/PASSWORD "minha-senha"
-./target/release/sparrow secret get staging/PASSWORD
-# Consumir num serviço: --env DB_PASS=secret:staging/PASSWORD
+```sh
+cargo test --workspace
 ```
 
-## Documentação Adicional
+---
 
-Comece por [Getting Started](docs/getting-started.md) (instalação + primeiro
-deploy) e [CLI Usage](docs/cli-usage.md) (referência de comandos). Migração
-Swarm → Sparrow: [swarm-migration.md](docs/swarm-migration.md).
-Para ver detalhes de implementação e guias aprofundados por recurso:
-- **Arquitetura real (v0.9.6):** [componentes, fluxos e estado atual](docs/architecture.md)
-- **Rede (v0.9.6):** [redes Podman + proxy 7444; overlay/DNS em roadmap](docs/networking.md)
-- **Reverse Proxy (v0.9.6):** [HTTP por Host + round-robin; TLS/ACME em roadmap](docs/reverse-proxy.md)
-- **Segurança & Vault:** [mTLS Raft, AES-256-GCM + Argon2id](docs/security.md)
-- **Autoscaling:** [CPU/memória com cooldown](docs/auto-scaling.md)
-- **Alertas:** [Telegram + email](docs/alerts.md)
-- **MCP (controle por IA):** [19 tools + 2 resources](docs/mcp-server.md)
-- **Monitoramento:** [3 gauges `/metrics` + rate-limit](docs/monitoring.md)
+## Documentação
 
-## Roadmap
+| Guia | Conteúdo |
+| :--- | :--- |
+| [Getting Started](docs/getting-started.md) | Instalação, bootstrap de cluster e primeiros serviços |
+| [Architecture](docs/architecture.md) | Internals de Raft, reconciler, scheduler e runtime Podman |
+| [State & Consensus](docs/state-and-consensus.md) | Replicação Raft, snapshots e persistência em SQLite |
+| [Networking](docs/networking.md) | Redes de containers e topologia entre nós |
+| [Reverse Proxy](docs/reverse-proxy.md) | Roteamento HTTP, labels `sparrow.http.*` e balanceamento |
+| [CLI Usage](docs/cli-usage.md) | Referência completa de subcomandos da CLI |
+| [MCP Server](docs/mcp-server.md) | Configuração e catálogo do servidor MCP |
+| [Security](docs/security.md) | mTLS entre nós, join tokens e vault de segredos |
+| [Monitoring](docs/monitoring.md) & [Alerts](docs/alerts.md) | Observabilidade, health checks e detecção de drift |
+| [Auto-Scaling](docs/auto-scaling.md) | Regras de escala automática por serviço |
+| [Swarm Migration](docs/swarm-migration.md) | Guia de migração a partir de Docker Swarm |
+| [Roadmap](docs/roadmap.md) | Marcos planejados e evolução do projeto |
 
-- **HTTPS no proxy** — terminação TLS (API já aceita PEM manual; proxy é HTTP puro)
-- **Autoscale avançado** — request-rate, queue-depth, cron, preditivo (hoje só CPU/mem)
-- **Overlay criptografado** — Wireguard mesh + service discovery DNS (hoje só helpers manuais)
-- **Scheduler multi-nó** — spread/binpack + reconciler (hoje containers sobem no nó local)
-- **Alertas** — webhook/PagerDuty, templates, engine de regras (hoje só telegram/email + histórico)
-- **Testes end-to-end** — integração real com Podman em CI
+---
 
 ## Licença
 
-Apache 2.0
+Distribuído sob a licença **Apache License 2.0**. Consulte [LICENSE](LICENSE) para detalhes.

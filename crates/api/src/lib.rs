@@ -445,8 +445,7 @@ async fn cluster_status(State(state): State<SharedAppState>) -> Json<serde_json:
 // ── Proxy Handlers ──
 
 async fn proxy_list(State(state): State<SharedAppState>) -> Json<Vec<ProxyRoute>> {
-    let routes = state.proxy_routes.read().await;
-    Json(routes.clone())
+    Json(proxy::active_routes(&state).await)
 }
 
 async fn proxy_add(

@@ -288,6 +288,24 @@ impl RaftCluster {
         ids
     }
 
+    /// Return the Raft-advertised address for every node in committed membership.
+    pub async fn known_node_addresses(&self) -> Vec<(u64, String)> {
+        let guard = self.raft.read().await;
+        let Some(raft) = guard.as_ref() else {
+            return Vec::new();
+        };
+        let metrics_rx = raft.metrics();
+        let metrics = metrics_rx.borrow_watched();
+        let mut nodes: Vec<_> = metrics
+            .membership_config
+            .membership()
+            .nodes()
+            .map(|(id, node)| (*id, node.addr.clone()))
+            .collect();
+        nodes.sort_unstable_by_key(|(id, _)| *id);
+        nodes
+    }
+
     /// Return members that have acknowledged the leader recently. The local
     /// node remains eligible while it is running; remote peers require a fresh
     /// Raft heartbeat (30 seconds).

@@ -32,6 +32,7 @@ Ports in the testbed defaults: API 7443, Raft mTLS 7444, proxy 7445. Use configu
             r#"# Deploy a stack
 Use `sparrow stack deploy -c sparrow.yml <stack_name>`. The command validates the manifest and submits the stack as a cluster operation. Services receive names `<stack_name>_<service_name>` and the reserved label `sparrow.stack=<stack_name>`.
 After deploy, call `sparrow_cluster_health` and `sparrow_inspect_placements`; allow scheduler/reconciler intervals before diagnosing missing containers. Remove a stack with `sparrow stack rm <stack_name>`; list stacks with `sparrow stack ls`.
+For HTTP ingress, set `sparrow.http.host` and optionally `sparrow.http.port`. Select `sparrow.http.balance=round_robin` (default) or `least_workload`. `least_workload` uses each healthy node's number of scheduled placements as a lightweight load estimate; it is not a CPU or memory measurement. Set `sparrow.http.preferred-node` to a node ID or advertised hostname/IP; a comma-separated list defines preference order. The first preferred node with a healthy backend is used, then the selected balancing policy applies among its matching backends. If none of the preferred nodes is healthy, routing falls back to all healthy backends.
 Do not use fixed host ports for multiple replicas: every replica would try to bind the same host port. Use a single replica or a proxy route."#
         }
         "cluster_ops" => {
@@ -67,8 +68,11 @@ services:
       MODE: production
     labels:
       team: platform
+      sparrow.http.host: app.example.com
+      sparrow.http.balance: least_workload
+      sparrow.http.preferred-node: "1,node-2"
 ```
-`environment` may be a mapping or `KEY=value` list. Ports use `HOST:CONTAINER` strings. Use no published ports for horizontally replicated services. Sparrow adds the reserved `sparrow.stack` label during stack deploy."#
+`environment` may be a mapping or `KEY=value` list. Ports use `HOST:CONTAINER` strings. Use no published ports for horizontally replicated services. Sparrow adds the reserved `sparrow.stack` label during stack deploy. For ingress policy labels, see `stack_deploy`."#
         }
         _ => {
             return Err(format!(

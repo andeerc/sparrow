@@ -730,6 +730,51 @@ async fn handle_config(action: &ConfigAction, config_path: &Path) -> anyhow::Res
     Ok(())
 }
 
+fn address_with_port(address: &str, port: u16) -> anyhow::Result<String> {
+    let address = address.trim();
+    if let Ok(socket_addr) = address.parse::<std::net::SocketAddr>() {
+        return Ok(std::net::SocketAddr::new(socket_addr.ip(), port).to_string());
+    }
+
+    let (host, current_port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow::anyhow!("invalid address '{address}': expected host:port"))?;
+    current_port
+        .parse::<u16>()
+        .map_err(|_| anyhow::anyhow!("invalid address '{address}': invalid port"))?;
+    if host.is_empty() {
+        anyhow::bail!("invalid address '{address}': host cannot be empty");
+    }
+    if host.contains(':') && !host.starts_with('[') {
+        anyhow::bail!("invalid address '{address}': IPv6 hosts must be bracketed");
+    }
+
+    Ok(format!("{host}:{port}"))
+}
+
+#[cfg(test)]
+mod cluster_address_tests {
+    use super::address_with_port;
+
+    #[test]
+    fn address_with_port_supports_hostnames_and_ipv6() {
+        assert_eq!(
+            address_with_port("worker-1:7443", 7444).unwrap(),
+            "worker-1:7444"
+        );
+        assert_eq!(
+            address_with_port("[2001:db8::1]:7443", 7444).unwrap(),
+            "[2001:db8::1]:7444"
+        );
+    }
+
+    #[test]
+    fn address_with_port_rejects_invalid_addresses() {
+        assert!(address_with_port("worker-1", 7444).is_err());
+        assert!(address_with_port("worker-1:invalid", 7444).is_err());
+    }
+}
+
 // ── Cluster Handler ──
 
 #[allow(clippy::too_many_arguments)]
@@ -745,13 +790,27 @@ async fn handle_cluster(
 ) -> anyhow::Result<()> {
     let raft_data_dir = data_dir.display().to_string();
     match action {
-        ClusterAction::Init { name, listen } => {
+        ClusterAction::Init {
+            name,
+            listen,
+            advertise,
+        } => {
             let addr = if listen.is_empty() {
                 "0.0.0.0:7443"
             } else {
                 &listen
             };
             println!("🔧 Initializing cluster '{name}' on {addr}...");
+            let raft_port = config.cluster.raft_port.unwrap_or(7444);
+            let raft_addr = match advertise {
+                Some(advertise) => advertise,
+                None => address_with_port(addr, raft_port)?,
+            };
+            if address_with_port(&raft_addr, raft_port)? != raft_addr {
+                anyhow::bail!(
+                    "cluster init advertise address '{raft_addr}' must use Raft port {raft_port}"
+                );
+            }
 
             // Generate mTLS certificates if not provided in config
             let (ca_pem, cert_pem, key_pem) = match (
@@ -784,7 +843,7 @@ async fn handle_cluster(
                             &ca_cert,
                             &ca_key,
                             "node-1",
-                            addr,
+                            &raft_addr,
                             &ca_pem_str,
                         )?;
                         std::fs::write(&ca_path, &bundle.ca_pem)?;
@@ -804,7 +863,7 @@ async fn handle_cluster(
             };
             let raft_cluster = std::sync::Arc::new(sparrow_raft::RaftCluster::with_tls(
                 1,
-                addr,
+                &raft_addr,
                 tls,
                 &raft_data_dir,
             ));
@@ -818,7 +877,7 @@ async fn handle_cluster(
             let app_state = sparrow_api::init_cluster_with_vault(
                 &name,
                 "localhost",
-                addr,
+                &raft_addr,
                 Some(Arc::clone(&raft_cluster)),
                 config.api.auth_token.clone(),
                 vault_key.clone(),
@@ -829,7 +888,6 @@ async fn handle_cluster(
                 sparrow_node::spawn_reconciler(Arc::clone(state), runtime.clone(), node_id);
                 sparrow_node::spawn_scheduler(Arc::clone(state), node_cluster);
             }
-            let raft_port = config.cluster.raft_port.unwrap_or(7444);
             let raft_addr = format!("0.0.0.0:{raft_port}");
             let mtls_state = app_state.clone();
             let mtls_ca = ca_pem.clone();
@@ -847,8 +905,8 @@ async fn handle_cluster(
 
             let cs_clone = app_state.clone();
             let listen_addr = addr.to_string();
-            let tls_cert = config.cluster.tls_cert.clone();
-            let tls_key = config.cluster.tls_key.clone();
+            let tls_cert = config.api.tls_cert.clone();
+            let tls_key = config.api.tls_key.clone();
             let api_handle = tokio::spawn(async move {
                 if let Err(e) = sparrow_api::start_api(
                     cs_clone,
@@ -863,14 +921,15 @@ async fn handle_cluster(
             });
 
             let proxy_state = app_state.clone();
+            let proxy_port = config.cluster.proxy_port;
             let proxy_handle = tokio::spawn(async move {
-                if let Err(e) = sparrow_api::start_proxy(proxy_state, 7444).await {
+                if let Err(e) = sparrow_api::start_proxy(proxy_state, proxy_port).await {
                     tracing::error!("Proxy server failed: {e}");
                 }
             });
 
             println!(
-                "✅ Cluster '{name}' initialized. API on {addr}, proxy on 7444, Raft mTLS on {raft_port}"
+                "✅ Cluster '{name}' initialized. API on {addr}, proxy on {proxy_port}, Raft mTLS on {raft_port}"
             );
             println!("   Dashboard: http://{addr}/");
             println!("   Certificates in {}/certs", data_dir.display());
@@ -917,8 +976,18 @@ async fn handle_cluster(
             println!();
             println!("⚠️  The token embeds the CA key — transmit over a secure channel.");
         }
-        ClusterAction::Join { addr, token } => {
-            println!("🔗 Joining cluster at {addr} with token {token}...");
+        ClusterAction::Join { addr, token, listen } => {
+            let raft_port = config.cluster.raft_port.unwrap_or(7444);
+            let listen_addr = match listen {
+                Some(listen) => listen,
+                None => address_with_port(&config.cluster.listen, raft_port)?,
+            };
+            if address_with_port(&listen_addr, raft_port)? != listen_addr {
+                anyhow::bail!(
+                    "cluster join listen address '{listen_addr}' must use Raft port {raft_port}"
+                );
+            }
+            println!("🔗 Joining cluster at {addr} with local Raft address {listen_addr}...");
             let cert_dir = data_dir.join("certs");
             std::fs::create_dir_all(&cert_dir)?;
 
@@ -949,7 +1018,7 @@ async fn handle_cluster(
                         &ca_pem_str,
                         &ca_key_pem,
                         &format!("node-{token_node_id}"),
-                        "0.0.0.0:7443",
+                        &listen_addr,
                     )?;
                     std::fs::write(&ca_path, &bundle.ca_pem)?;
                     std::fs::write(&node_cert_path, &bundle.cert_pem)?;
@@ -979,7 +1048,7 @@ async fn handle_cluster(
                 .unwrap_or(2);
             let raft_cluster = std::sync::Arc::new(sparrow_raft::RaftCluster::with_tls(
                 raft_id,
-                "0.0.0.0:7443",
+                &listen_addr,
                 tls,
                 &raft_data_dir,
             ));
@@ -991,12 +1060,11 @@ async fn handle_cluster(
             let node_id = raft_cluster.node_id;
 
             // Start mTLS Raft listener
-            let raft_port = config.cluster.raft_port.unwrap_or(7444);
             let raft_addr = format!("0.0.0.0:{raft_port}");
             let app_state = sparrow_api::init_cluster_with_vault(
                 "default",
                 "localhost",
-                "0.0.0.0:7443",
+                &listen_addr,
                 Some(Arc::clone(&raft_cluster)),
                 None,
                 vault_key.clone(),
@@ -1012,7 +1080,7 @@ async fn handle_cluster(
             let mtls_cert = cert_pem.clone();
             let mtls_key = key_pem.clone();
             let raft_addr_clone = raft_addr.clone();
-            tokio::spawn(async move {
+            let raft_handle = tokio::spawn(async move {
                 if let Err(e) = sparrow_api::start_mtls_raft_listener(
                     mtls_state,
                     &raft_addr_clone,
@@ -1026,8 +1094,45 @@ async fn handle_cluster(
                 }
             });
 
+            let api_state = app_state.clone();
+            let api_listen = config.api.listen.clone();
+            let api_tls_cert = config.api.tls_cert.clone();
+            let api_tls_key = config.api.tls_key.clone();
+            let api_handle = tokio::spawn(async move {
+                if let Err(e) = sparrow_api::start_api(
+                    api_state,
+                    &api_listen,
+                    api_tls_cert.as_deref(),
+                    api_tls_key.as_deref(),
+                )
+                .await
+                {
+                    tracing::error!("API server failed: {e}");
+                }
+            });
+
+            let proxy_state = app_state.clone();
+            let proxy_port = config.cluster.proxy_port;
+            let proxy_handle = tokio::spawn(async move {
+                if let Err(e) = sparrow_api::start_proxy(proxy_state, proxy_port).await {
+                    tracing::error!("Proxy server failed: {e}");
+                }
+            });
+
             *cluster_state = Some(app_state);
-            println!("✅ Joined cluster at {addr} with mTLS on {raft_addr}");
+            println!(
+                "✅ Joined cluster at {addr}. API on {}, proxy on {proxy_port}, Raft mTLS on {raft_port}",
+                config.api.listen
+            );
+            println!("   Press Ctrl+C to stop.");
+            tokio::select! {
+                _ = api_handle => {},
+                _ = proxy_handle => {},
+                _ = raft_handle => {},
+                _ = tokio::signal::ctrl_c() => {
+                    println!("\n⏹ Shutting down...");
+                }
+            }
         }
         ClusterAction::Status => match cluster_state {
             Some(cs) => {

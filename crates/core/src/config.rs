@@ -26,6 +26,10 @@ pub struct ClusterConfig {
 
     pub raft_port: Option<u16>,
 
+    /// HTTP proxy port. Set to 0 to disable the proxy.
+    #[serde(default = "default_proxy_port")]
+    pub proxy_port: u16,
+
     #[serde(default)]
     pub data_dir: String,
 
@@ -48,6 +52,7 @@ impl Default for ClusterConfig {
             name: default_cluster_name(),
             listen: default_listen(),
             raft_port: Some(7444),
+            proxy_port: default_proxy_port(),
             data_dir: String::from("/var/lib/sparrow"),
             tls_ca: None,
             tls_cert: None,
@@ -150,6 +155,9 @@ fn default_cluster_name() -> String {
 fn default_listen() -> String {
     "0.0.0.0:7443".to_string()
 }
+fn default_proxy_port() -> u16 {
+    7445
+}
 fn default_runtime_backend() -> String {
     "podman".to_string()
 }
@@ -170,6 +178,7 @@ impl Default for SparrowConfig {
                 name: "sparrow".to_string(),
                 listen: "0.0.0.0:7443".to_string(),
                 raft_port: Some(7444),
+                proxy_port: default_proxy_port(),
                 data_dir: "/var/lib/sparrow".to_string(),
                 tls_ca: None,
                 tls_cert: None,
@@ -258,6 +267,7 @@ mod tests {
         assert_eq!(cfg.cluster.name, "sparrow");
         assert_eq!(cfg.cluster.listen, "0.0.0.0:7443");
         assert_eq!(cfg.cluster.raft_port, Some(7444));
+        assert_eq!(cfg.cluster.proxy_port, 7445);
         assert_eq!(cfg.cluster.data_dir, "/var/lib/sparrow");
         assert_eq!(cfg.cluster.tls_ca, None);
         assert_eq!(cfg.runtime.backend, "podman");
@@ -276,6 +286,7 @@ mod tests {
         cfg.cluster.name = "test-cluster".into();
         cfg.cluster.listen = "0.0.0.0:9999".into();
         cfg.cluster.raft_port = Some(9999);
+        cfg.cluster.proxy_port = 9998;
         cfg.cluster.data_dir = "/tmp/sparrow-test".into();
         cfg.runtime.backend = "docker".into();
         cfg.runtime.rootless = false;
@@ -290,6 +301,7 @@ mod tests {
         assert_eq!(recovered.cluster.name, "test-cluster");
         assert_eq!(recovered.cluster.listen, "0.0.0.0:9999");
         assert_eq!(recovered.cluster.raft_port, Some(9999));
+        assert_eq!(recovered.cluster.proxy_port, 9998);
         assert_eq!(recovered.cluster.data_dir, "/tmp/sparrow-test");
         assert_eq!(recovered.runtime.backend, "docker");
         assert!(!recovered.runtime.rootless);
@@ -361,6 +373,7 @@ mod tests {
         assert_eq!(cc.name, "sparrow");
         assert_eq!(cc.listen, "0.0.0.0:7443");
         assert_eq!(cc.raft_port, Some(7444));
+        assert_eq!(cc.proxy_port, 7445);
         assert_eq!(cc.data_dir, "/var/lib/sparrow");
     }
 

@@ -159,12 +159,20 @@ pub enum ClusterAction {
         /// Listen address
         #[arg(long, default_value = "0.0.0.0:7443")]
         listen: String,
+
+        /// Advertised Raft address for peer connections (host:raft-port)
+        #[arg(long)]
+        advertise: Option<String>,
     },
 
     /// Join an existing cluster
     Join {
         /// Leader address
         addr: String,
+
+        /// This node's advertised Raft address (host:port)
+        #[arg(long)]
+        listen: Option<String>,
 
         /// Join token (SPARJOIN.<node-id>.<ca-pem-b64>.<ca-key-b64>)
         #[arg(long)]
@@ -558,9 +566,28 @@ mod tests {
         assert!(matches!(&cmd, Command::Cluster { .. }));
         if let Command::Cluster { action } = &cmd {
             assert!(
-                matches!(action, ClusterAction::Init { name, listen } if name == "prod" && listen == "0.0.0.0:7443")
+                matches!(action, ClusterAction::Init { name, listen, advertise } if name == "prod" && listen == "0.0.0.0:7443" && advertise.is_none())
             );
         }
+    }
+
+    #[test]
+    fn test_parse_cluster_init_advertise_address() {
+        let cmd = parse(&[
+            "sparrow",
+            "cluster",
+            "init",
+            "--listen",
+            "0.0.0.0:7443",
+            "--advertise",
+            "node-1:7444",
+        ]);
+        assert!(matches!(
+            cmd,
+            Command::Cluster {
+                action: ClusterAction::Init { advertise, .. }
+            } if advertise.as_deref() == Some("node-1:7444")
+        ));
     }
 
     #[test]
@@ -571,6 +598,28 @@ mod tests {
             Command::Cluster {
                 action: ClusterAction::Status
             }
+        ));
+    }
+
+    #[test]
+    fn test_parse_cluster_join_with_listen_address() {
+        let cmd = parse(&[
+            "sparrow",
+            "cluster",
+            "join",
+            "leader:7444",
+            "--listen",
+            "worker:7444",
+            "--token",
+            "join-token",
+        ]);
+        assert!(matches!(
+            cmd,
+            Command::Cluster {
+                action: ClusterAction::Join { addr, listen, token }
+            } if addr == "leader:7444"
+                && listen.as_deref() == Some("worker:7444")
+                && token == "join-token"
         ));
     }
 

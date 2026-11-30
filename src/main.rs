@@ -162,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
                 &data_dir,
                 &mut cluster_state,
                 vault_key.clone(),
+                podman_ok,
             )
             .await?
         }
@@ -605,6 +606,7 @@ async fn handle_cluster(
     data_dir: &Path,
     cluster_state: &mut Option<sparrow_api::SharedAppState>,
     vault_key: Option<String>,
+    podman_ok: bool,
 ) -> anyhow::Result<()> {
     let raft_data_dir = data_dir.display().to_string();
     match action {

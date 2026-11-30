@@ -98,6 +98,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: sparrow-*
           path: dist
           merge-multiple: true
       - name: Generate SHA256 checksums

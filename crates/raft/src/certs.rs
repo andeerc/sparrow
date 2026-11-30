@@ -331,8 +331,8 @@ mod token_tests {
     #[test]
     fn tls_configs_install_crypto_provider_and_accept_generated_certificates() {
         let (ca_pem, _, ca_cert, ca_key) = generate_ca("test").unwrap();
-        let bundle = generate_node_cert(&ca_cert, &ca_key, "node-1", "node-1:7444", &ca_pem)
-            .unwrap();
+        let bundle =
+            generate_node_cert(&ca_cert, &ca_key, "node-1", "node-1:7444", &ca_pem).unwrap();
 
         let _server = server_config_from_pem(&ca_pem, &bundle.cert_pem, &bundle.key_pem).unwrap();
         let _client = mtls_client_from_pem(&ca_pem, &bundle.cert_pem, &bundle.key_pem).unwrap();

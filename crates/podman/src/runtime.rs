@@ -304,7 +304,7 @@ impl PodmanRuntime {
                 "--filter",
                 node_label.as_str(),
                 "--format",
-                "{{.Names}}\t{{.Label \"sparrow.service-id\"}}\t{{.Label \"sparrow.replica\"}}\t{{.Image}}\t{{.Status}}",
+                "{{.Names}}\t{{index .Labels \"sparrow.service-id\"}}\t{{index .Labels \"sparrow.replica\"}}\t{{.Image}}\t{{.Status}}",
             ])
             .output()
             .await?;
@@ -317,23 +317,7 @@ impl PodmanRuntime {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .filter_map(|line| {
-                let parts: Vec<_> = line.split('\t').collect();
-                if parts.len() < 5 || parts[0].is_empty() || parts[1].is_empty() {
-                    return None;
-                }
-                let replica_seq = parts[2].parse().ok()?;
-                Some(ManagedContainer {
-                    name: parts[0].to_string(),
-                    service_id: parts[1].to_string(),
-                    replica_seq,
-                    image: parts[3].to_string(),
-                    running: parts[4].starts_with("Up"),
-                })
-            })
-            .collect())
+        Ok(parse_managed_containers(&stdout))
     }
 
     /// Get stats (CPU, memory) for a container.
@@ -390,6 +374,27 @@ impl PodmanRuntime {
             Some(ip)
         }
     }
+}
+
+/// Parse the tab-separated output returned by `list_managed_containers`.
+fn parse_managed_containers(output: &str) -> Vec<ManagedContainer> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<_> = line.split('\t').collect();
+            if parts.len() < 5 || parts[0].is_empty() || parts[1].is_empty() {
+                return None;
+            }
+            let replica_seq = parts[2].parse().ok()?;
+            Some(ManagedContainer {
+                name: parts[0].to_string(),
+                service_id: parts[1].to_string(),
+                replica_seq,
+                image: parts[3].to_string(),
+                running: parts[4].starts_with("Up"),
+            })
+        })
+        .collect()
 }
 
 /// Parse `podman stats` MemUsage (`"123.4MB / 1.0GB"`) into
@@ -457,7 +462,40 @@ fn podman_label_name(key: &str) -> String {
 mod label_tests {
     use std::collections::HashMap;
 
-    use super::build_podman_labels;
+    use super::{build_podman_labels, parse_managed_containers};
+
+    #[test]
+    fn parses_managed_container_rows_from_podman_output() {
+        let output = concat!(
+            "demo_web-1\tsvc_cc9cdc95\t1\tdocker.io/library/nginx:alpine\tUp About a minute ago\n",
+            "demo_web-2\tsvc_cc9cdc95\t2\tdocker.io/library/nginx:alpine\tExited (137) 2 seconds ago\n"
+        );
+
+        let containers = parse_managed_containers(output);
+
+        assert_eq!(containers.len(), 2);
+        assert_eq!(containers[0].name, "demo_web-1");
+        assert_eq!(containers[0].service_id, "svc_cc9cdc95");
+        assert_eq!(containers[0].replica_seq, 1);
+        assert_eq!(containers[0].image, "docker.io/library/nginx:alpine");
+        assert!(containers[0].running);
+        assert_eq!(containers[1].replica_seq, 2);
+        assert!(!containers[1].running);
+    }
+
+    #[test]
+    fn skips_incomplete_managed_container_rows() {
+        let output = concat!(
+            "\n",
+            "incomplete\t\t1\tnginx\tUp\n",
+            "valid\tsvc-1\t1\tnginx\tUp 5 seconds\n"
+        );
+
+        let containers = parse_managed_containers(output);
+
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].name, "valid");
+    }
 
     #[test]
     fn preserves_sparrow_prefix_and_prefixes_user_labels_once() {

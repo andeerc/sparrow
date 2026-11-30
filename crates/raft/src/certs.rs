@@ -341,7 +341,9 @@ mod token_tests {
         assert_eq!(host, "172.28.0.11");
         assert_eq!(ip, Some("172.28.0.11".parse().unwrap()));
         let sans = node_subject_alt_names("node-1", "172.28.0.11:7444").unwrap();
-        assert!(sans.iter().any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
+        assert!(sans
+            .iter()
+            .any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
         assert_node_cert_for_address("172.28.0.11:7444", "node-1");
     }
 
@@ -351,7 +353,9 @@ mod token_tests {
         assert_eq!(host, "::1");
         assert_eq!(ip, Some("::1".parse().unwrap()));
         let sans = node_subject_alt_names("node-1", "[::1]:7444").unwrap();
-        assert!(sans.iter().any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
+        assert!(sans
+            .iter()
+            .any(|san| matches!(san, rcgen::SanType::IpAddress(_))));
         assert_node_cert_for_address("[::1]:7444", "node-1");
     }
 
@@ -359,7 +363,10 @@ mod token_tests {
     fn certificate_host_accepts_unported_ip_and_hostname() {
         assert_eq!(
             certificate_host("172.28.0.11").unwrap(),
-            ("172.28.0.11".to_string(), Some("172.28.0.11".parse().unwrap()))
+            (
+                "172.28.0.11".to_string(),
+                Some("172.28.0.11".parse().unwrap())
+            )
         );
         assert_eq!(
             certificate_host("node-1").unwrap(),

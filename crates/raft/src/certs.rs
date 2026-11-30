@@ -258,6 +258,8 @@ pub fn server_config_from_pem(
     cert_pem: &str,
     key_pem: &str,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+    install_crypto_provider();
+
     use rustls::server::WebPkiClientVerifier;
     use rustls::RootCertStore;
 
@@ -283,6 +285,8 @@ pub fn mtls_client_from_pem(
     cert_pem: &str,
     key_pem: &str,
 ) -> anyhow::Result<reqwest::Client> {
+    install_crypto_provider();
+
     let ca = reqwest::tls::Certificate::from_pem(ca_pem.as_bytes())?;
     let identity = reqwest::tls::Identity::from_pem(format!("{cert_pem}\n{key_pem}").as_bytes())?;
 
@@ -290,6 +294,10 @@ pub fn mtls_client_from_pem(
         .add_root_certificate(ca)
         .identity(identity)
         .build()?)
+}
+
+fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 pub fn load_pem_cert(pem: &str) -> anyhow::Result<rustls_pki_types::CertificateDer<'static>> {
@@ -318,6 +326,16 @@ mod token_tests {
         let (ca_pem, _, ca_cert, ca_key) = generate_ca("test").unwrap();
         let bundle = generate_node_cert(&ca_cert, &ca_key, node_name, addr, &ca_pem).unwrap();
         assert!(bundle.cert_pem.contains("BEGIN CERTIFICATE"));
+    }
+
+    #[test]
+    fn tls_configs_install_crypto_provider_and_accept_generated_certificates() {
+        let (ca_pem, _, ca_cert, ca_key) = generate_ca("test").unwrap();
+        let bundle = generate_node_cert(&ca_cert, &ca_key, "node-1", "node-1:7444", &ca_pem)
+            .unwrap();
+
+        let _server = server_config_from_pem(&ca_pem, &bundle.cert_pem, &bundle.key_pem).unwrap();
+        let _client = mtls_client_from_pem(&ca_pem, &bundle.cert_pem, &bundle.key_pem).unwrap();
     }
 
     #[test]

@@ -3682,7 +3682,7 @@ mod logs_tests {
             leader_commit: None,
         };
         let attacker_snapshot = sparrow_raft::rpc_types::SnapshotWire {
-            vote: attacker_append.vote.clone(),
+            vote: attacker_append.vote,
             meta: Default::default(),
             data: b"forged snapshot".to_vec(),
         };
@@ -3783,7 +3783,7 @@ mod logs_tests {
             leader_commit: None,
         };
         let learner_snapshot = sparrow_raft::rpc_types::SnapshotWire {
-            vote: learner_append.vote.clone(),
+            vote: learner_append.vote,
             meta: Default::default(),
             data: b"learner forged snapshot".to_vec(),
         };
@@ -6902,7 +6902,7 @@ mod logs_tests {
         .unwrap();
         client
             .full_snapshot(
-                vote.clone(),
+                vote,
                 snapshot,
                 std::future::pending(),
                 RPCOption::new(std::time::Duration::from_secs(5)),
@@ -8375,7 +8375,7 @@ mod logs_tests {
         // 1. Send OLDER snapshot (created BEFORE node 2 existed!) over real mTLS -> 200 OK.
         let snap_bytes = older_snapshot.snapshot.into_inner();
         let wire_snap = sparrow_raft::rpc_types::SnapshotWire {
-            vote: leader2_vote.clone(),
+            vote: leader2_vote,
             meta: older_snapshot.meta.clone(),
             data: snap_bytes.clone(),
         };
@@ -8449,7 +8449,7 @@ mod logs_tests {
             }),
         };
         let batch_a = AppendEntriesRequest::<sparrow_raft::storage::TypeConfig> {
-            vote: leader2_vote.clone(),
+            vote: leader2_vote,
             prev_log_id: older_snapshot.meta.last_log_id,
             entries: vec![e1.clone()],
             leader_commit: Some(e1.log_id),
@@ -8488,7 +8488,7 @@ mod logs_tests {
             )),
         };
         let batch_b = AppendEntriesRequest::<sparrow_raft::storage::TypeConfig> {
-            vote: leader2_vote.clone(),
+            vote: leader2_vote,
             prev_log_id: Some(e1.log_id),
             entries: vec![e2.clone(), e2_mem.clone()],
             leader_commit: Some(e2_mem.log_id),
@@ -8551,7 +8551,7 @@ mod logs_tests {
             ),
         };
         let batch_c = AppendEntriesRequest::<sparrow_raft::storage::TypeConfig> {
-            vote: leader2_vote.clone(),
+            vote: leader2_vote,
             prev_log_id: Some(e2_mem.log_id),
             entries: vec![e3.clone()],
             leader_commit: Some(e3.log_id),
@@ -8603,7 +8603,7 @@ mod logs_tests {
             ),
         };
         let batch_d = AppendEntriesRequest::<sparrow_raft::storage::TypeConfig> {
-            vote: leader2_vote.clone(),
+            vote: leader2_vote,
             prev_log_id: Some(e3.log_id),
             entries: vec![e4.clone()],
             leader_commit: Some(e4.log_id),

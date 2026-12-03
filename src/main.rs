@@ -5424,18 +5424,16 @@ mod cluster_address_tests {
             csr_pem: csr_pem.replacen("CERTIFICATE REQUEST", "CERTIFICATE REQUESX", 1),
             ..request.clone()
         };
-        assert!(
-            issue_local_admission(&raft, &"".to_string(), &"".to_string(), tampered)
-                .await
-                .is_err()
-        );
+        assert!(issue_local_admission(&raft, "", "", tampered)
+            .await
+            .is_err());
         let different_key = sparrow_raft::certs::prepare_node_csr(47, "127.0.0.1:7444").unwrap();
         let mismatch = LocalAdmissionRequest {
             csr_pem: different_key.csr_pem,
             ..request
         };
         assert!(
-            issue_local_admission(&raft, &"".to_string(), &"".to_string(), mismatch)
+            issue_local_admission(&raft, "", "", mismatch)
                 .await
                 .is_err(),
             "same generation cannot be rebound to a different key"

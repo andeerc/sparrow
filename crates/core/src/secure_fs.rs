@@ -54,7 +54,7 @@ impl Drop for SqliteInodeLease {
         // Release the O_PATH pin strictly AFTER removing the inode from
         // ACTIVE_SQLITE_INODES so the kernel cannot recycle the inode number
         // to another thread while the old lease entry is still active.
-        drop(self._pin.take());
+        self._pin = None;
     }
 }
 

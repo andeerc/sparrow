@@ -473,6 +473,10 @@ fn is_node_admitting_tx(tx: &rusqlite::Transaction<'_>, node_id: i64) -> anyhow:
     )?)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "these explicit values map one-to-one to the audited admission-audit row columns"
+)]
 fn insert_admission_audit_tx(
     tx: &rusqlite::Transaction<'_>,
     log_index: i64,
@@ -4127,6 +4131,10 @@ fn remove_staged_snapshot(snapshot_dir: &str) -> anyhow::Result<()> {
 }
 
 impl SnapshotBuilder {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the snapshot builder owns these independent shared Raft state handles"
+    )]
     pub fn new(
         db: Arc<Mutex<Connection>>,
         last_applied: Arc<Mutex<Option<LE>>>,
@@ -8204,10 +8212,10 @@ mod applied_journal_tests {
         let sm_wal = priv_dir.join("raft-sm.db-wal");
         let _ = std::fs::remove_file(&sm_wal);
         std::fs::hard_link(&victim, &sm_wal).unwrap();
-        match StoredStateMachine::new(sm_db.to_str().unwrap(), sm_snaps.to_str().unwrap()) {
-            Ok(_) => panic!("hardlinked raft-sm WAL sidecar must fail closed"),
-            Err(_) => {}
-        }
+        assert!(
+            StoredStateMachine::new(sm_db.to_str().unwrap(), sm_snaps.to_str().unwrap()).is_err(),
+            "hardlinked raft-sm WAL sidecar must fail closed"
+        );
         assert_eq!(
             std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
             0o644

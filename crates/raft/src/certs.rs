@@ -368,6 +368,10 @@ fn validate_canonical_proof_field(value: &str, name: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the ordered arguments map directly to the versioned signed claim encoding"
+)]
 fn canonical_admission_proof_bytes(
     operation: &str,
     cluster_ca_sha256: &str,
@@ -393,6 +397,10 @@ fn canonical_admission_proof_bytes(
     .into_bytes())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "this public signing API accepts the explicit identity, CSR, address, TTL, and CA inputs"
+)]
 pub fn sign_admission_approval_proof(
     operation: &str,
     issuer_node_id: u64,
@@ -484,6 +492,10 @@ pub fn sign_admission_approval_proof(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "this public verifier compares every signed identity claim with the authenticated request"
+)]
 pub fn verify_admission_approval_proof(
     proof: &AdmissionApprovalProof,
     ca_pem: &str,

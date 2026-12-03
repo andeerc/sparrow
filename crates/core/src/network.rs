@@ -740,12 +740,8 @@ async fn ensure_forwarding_rules(node_id: u8, dir: &Path) -> anyhow::Result<()> 
         .await?;
     let marker = dir.join("firewall-managed");
     let table_exists = table.status.success();
-    if table_exists {
-        if !marker.is_file() {
-            anyhow::bail!(
-                "nft table inet sparrow_overlay exists but is not marked as Sparrow-managed"
-            );
-        }
+    if table_exists && !marker.is_file() {
+        anyhow::bail!("nft table inet sparrow_overlay exists but is not marked as Sparrow-managed");
     }
     let forward_exists = table_exists
         && Command::new("nft")
@@ -842,26 +838,16 @@ async fn run_nft_batch_with(program: &Path, script: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-async fn run_nft(args: &[&str]) -> anyhow::Result<()> {
-    let output = Command::new("nft").args(args).output().await?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "nft {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         overlay_nft_batch, overlay_nft_rules, overlay_nft_transaction, peers_in_membership,
         render_overlay_config, route_absence_verified, routes_from_allowed_ips,
-        routes_from_kernel_show, run_nft_batch_with, stale_overlay_routes,
-        validate_overlay_peer_metadata, OverlayPeer,
+        routes_from_kernel_show, stale_overlay_routes, validate_overlay_peer_metadata, OverlayPeer,
     };
+
+    #[cfg(unix)]
+    use super::run_nft_batch_with;
 
     const TEST_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 

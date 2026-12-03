@@ -1,4 +1,4 @@
-# Sparrow v0.12.0 — release notes (candidate)
+# Sparrow v0.12.0 — release notes
 
 ## Included
 
@@ -24,6 +24,5 @@
   - `unsafe-libyaml` (`RUSTSEC-2024-0449`): no fixed release; it is also used by `serde_yaml_ng`, so replacing one direct dependency alone does not remove the advisory. Evaluate a maintained parser and test untrusted YAML inputs and limits.
   No audit exception or advisory suppression is configured. A strict `cargo audit --deny warnings` invocation exits 1; the active remote CI uses plain `cargo audit` with `continue-on-error`, so its overall result must be reported separately from the audit findings.
 - The active CI workflow treats `cargo audit` as non-blocking (`continue-on-error`). A successful overall CI status therefore does not mean the audit found no advisories; the six maintenance notices above remain visible and unresolved.
-- Multi-host/WAN partitions, real Podman rootful/rootless, Linux amd64/arm64 runners, non-Linux SQLite behavior and GitHub Actions publication have not been validated on this candidate.
-- Linux `cargo fmt --all -- --check` passed on the current local state. Cross-platform CI and GitHub Actions publication have not been run.
-- This file is a candidate note; no release or tag has been created.
+- Multi-host/WAN partitions, real Podman rootful/rootless, native Linux amd64/arm64 runtime behavior and non-Linux SQLite behavior remain unverified.
+- The tag-triggered GitHub Actions run is the source of truth for release build and artifact status.

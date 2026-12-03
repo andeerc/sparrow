@@ -1,542 +1,525 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="pt-BR">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Sparrow Dashboard</title>
-<style>
-  /* ── Reset & Base ── */
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
-    background: #0f1117; color: #e1e4e8; line-height: 1.5;
-    padding: 1rem; min-height: 100vh;
-  }
-  a { color: #58a6ff; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-
-  /* ── Layout ── */
-  .container { max-width: 1200px; margin: 0 auto; }
-
-  /* ── Header ── */
-  .header {
-    display: flex; align-items: center; justify-content: space-between;
-    flex-wrap: wrap; gap: 0.75rem;
-    padding: 1rem 1.25rem; margin-bottom: 1.5rem;
-    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
-  }
-  .header-left { display: flex; align-items: center; gap: 0.75rem; }
-  .header-logo {
-    width: 36px; height: 36px; border-radius: 8px;
-    background: linear-gradient(135deg, #238636, #2ea043);
-    display: flex; align-items: center; justify-content: center;
-    font-size: 1.2rem; color: #fff; font-weight: 700;
-  }
-  .header-title { font-size: 1.25rem; font-weight: 600; color: #f0f6fc; }
-  .header-subtitle { font-size: 0.85rem; color: #8b949e; }
-  .header-right { display: flex; align-items: center; gap: 1rem; }
-  .refresh-indicator { font-size: 0.8rem; color: #8b949e; }
-  .refresh-dot {
-    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-    background: #3fb950; margin-right: 4px;
-    transition: background 0.3s;
-  }
-  .refresh-dot.loading { background: #d29922; animation: pulse 0.6s infinite; }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.4; }
-  }
-
-  /* ── Stats Cards ── */
-  .stats-row {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 1rem; margin-bottom: 1.5rem;
-  }
-  .stat-card {
-    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
-    padding: 1rem 1.25rem;
-  }
-  .stat-label { font-size: 0.8rem; color: #8b949e; text-transform: uppercase; letter-spacing: 0.5px; }
-  .stat-value { font-size: 1.75rem; font-weight: 700; margin-top: 4px; }
-  .stat-value.green { color: #3fb950; }
-  .stat-value.yellow { color: #d29922; }
-  .stat-value.red { color: #f85149; }
-  .stat-value.blue { color: #58a6ff; }
-
-  /* ── Section ── */
-  .section {
-    background: #161b22; border: 1px solid #30363d; border-radius: 8px;
-    margin-bottom: 1.5rem; overflow: hidden;
-  }
-  .section-header {
-    display: flex; align-items: center; gap: 0.5rem;
-    padding: 0.875rem 1.25rem;
-    border-bottom: 1px solid #30363d;
-    font-size: 0.95rem; font-weight: 600; color: #f0f6fc;
-  }
-  .section-count {
-    margin-left: auto; font-size: 0.8rem; font-weight: 400;
-    color: #8b949e; background: #21262d; padding: 2px 8px;
-    border-radius: 10px;
-  }
-
-  /* ── Tables ── */
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-  thead th {
-    text-align: left; padding: 0.625rem 1.25rem;
-    font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px;
-    color: #8b949e; background: #0d1117; border-bottom: 1px solid #30363d;
-    white-space: nowrap;
-  }
-  tbody td {
-    padding: 0.625rem 1.25rem; border-bottom: 1px solid #21262d;
-    vertical-align: middle;
-  }
-  tbody tr:last-child td { border-bottom: none; }
-  tbody tr:hover { background: #1c2128; }
-
-  /* ── Status Badge ── */
-  .badge {
-    display: inline-flex; align-items: center; gap: 4px;
-    padding: 2px 10px; border-radius: 12px;
-    font-size: 0.75rem; font-weight: 500;
-  }
-  .badge-ready { background: #0f2d1a; color: #3fb950; border: 1px solid #238636; }
-  .badge-unreachable { background: #2d0f14; color: #f85149; border: 1px solid #da3633; }
-  .badge-leader { background: #0d1f3d; color: #58a6ff; border: 1px solid #1f6feb; }
-  .badge-worker { background: #1c2128; color: #8b949e; border: 1px solid #30363d; }
-  .badge-active { background: #0f2d1a; color: #3fb950; border: 1px solid #238636; }
-  .badge-paused { background: #2d1f0e; color: #d29922; border: 1px solid #9e6a03; }
-
-  /* ── CPU Bar ── */
-  .cpu-bar-wrap { display: flex; align-items: center; gap: 0.5rem; }
-  .cpu-bar-bg {
-    flex: 1; height: 6px; background: #21262d; border-radius: 3px; overflow: hidden;
-  }
-  .cpu-bar-fill {
-    height: 100%; border-radius: 3px; transition: width 0.5s ease;
-  }
-  .cpu-bar-fill.low { background: #3fb950; }
-  .cpu-bar-fill.mid { background: #d29922; }
-  .cpu-bar-fill.high { background: #f85149; }
-
-  /* ── Empty State ── */
-  .empty { padding: 2rem; text-align: center; color: #8b949e; font-size: 0.9rem; }
-
-  /* ── Error Banner ── */
-  .error-banner {
-    display: none; padding: 0.75rem 1.25rem; margin-bottom: 1rem;
-    background: #2d0f14; border: 1px solid #da3633; border-radius: 8px;
-    color: #f85149; font-size: 0.875rem;
-  }
-  .error-banner.show { display: block; }
-
-  /* ── Responsive ── */
-  @media (max-width: 640px) {
-    body { padding: 0.5rem; }
-    .header { flex-direction: column; align-items: stretch; text-align: center; }
-    .header-left { justify-content: center; }
-    .header-right { justify-content: center; }
-    .stats-row { grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
-    .stat-value { font-size: 1.4rem; }
-    table { font-size: 0.8rem; }
-    thead th, tbody td { padding: 0.5rem 0.75rem; }
-    .section-header { padding: 0.75rem 1rem; }
-  }
-
-  @media (max-width: 400px) {
-    .stats-row { grid-template-columns: 1fr; }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sparrow · Cluster</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080b10;
+      --surface: #0e131b;
+      --surface-raised: #121923;
+      --surface-soft: #161f2b;
+      --line: #202b39;
+      --line-strong: #2b394a;
+      --text: #e8edf5;
+      --muted: #8592a3;
+      --subtle: #8592a3;
+      --accent: #72b7ff;
+      --accent-soft: #142a40;
+      --green: #5ed6a0;
+      --green-soft: #102b22;
+      --amber: #f2bd69;
+      --amber-soft: #302518;
+      --red: #ff8187;
+      --red-soft: #351b20;
+      --radius: 14px;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      color: var(--text);
+      background: var(--bg);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    button { font: inherit; }
+    .shell { width: min(100%, 1680px); margin: 0 auto; padding: 28px clamp(16px, 3vw, 44px) 36px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-bottom: 26px; border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+    .brand-mark { display: grid; width: 42px; height: 42px; place-items: center; flex: 0 0 auto; border: 1px solid #29415b; border-radius: 12px; background: linear-gradient(145deg, #172b40, #101a27); color: #8dc9ff; box-shadow: inset 0 1px rgba(255,255,255,.05); }
+    .brand-mark svg { width: 23px; height: 23px; }
+    .brand-copy { min-width: 0; }
+    .brand-name { display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 680; letter-spacing: -.025em; }
+    .version { border: 1px solid var(--line-strong); border-radius: 6px; padding: 1px 7px; color: #a7b3c3; font: 11px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0; }
+    .brand-subtitle { margin-top: 2px; color: var(--muted); font-size: 12px; }
+    .top-actions { display: flex; align-items: center; gap: 12px; }
+    .connection { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; color: #b8c5d4; font-size: 12px; white-space: nowrap; }
+    .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 3px rgba(242,189,105,.1); }
+    .connection.live .connection-dot { background: var(--green); box-shadow: 0 0 0 3px rgba(94,214,160,.1); }
+    .connection.polling .connection-dot { background: var(--amber); }
+    .connection.offline .connection-dot { background: var(--red); box-shadow: 0 0 0 3px rgba(255,129,135,.1); }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-raised); color: var(--text); cursor: pointer; transition: border-color 150ms ease-out, background 150ms ease-out; }
+    .button:hover { border-color: #48617c; background: #172230; }
+    .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .button svg { width: 15px; height: 15px; color: #a9bbcf; }
+    .button[aria-busy="true"] svg { animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding: 29px 0 22px; }
+    h1 { margin: 0; font-size: clamp(22px, 3vw, 29px); font-weight: 640; letter-spacing: -.045em; line-height: 1.2; }
+    .heading-copy { margin: 7px 0 0; color: var(--muted); font-size: 13px; }
+    .updated { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .updated strong { color: #c4ceda; font-weight: 550; }
+    .error { display: none; align-items: flex-start; gap: 10px; margin: 0 0 18px; padding: 12px 14px; border: 1px solid #613139; border-radius: 10px; background: var(--red-soft); color: #ffc1c3; }
+    .error.show { display: flex; }
+    .error strong { display: block; margin-bottom: 2px; font-size: 12px; }
+    .error span { color: #e6a4a8; font-size: 12px; overflow-wrap: anywhere; }
+    .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .metric { position: relative; min-height: 123px; padding: 17px 18px 15px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: linear-gradient(145deg, rgba(18,25,35,.96), rgba(12,17,24,.98)); }
+    .metric::after { position: absolute; right: -25px; bottom: -50px; width: 105px; height: 105px; border: 1px solid rgba(114,183,255,.06); border-radius: 50%; box-shadow: 0 0 0 15px rgba(114,183,255,.025), 0 0 0 30px rgba(114,183,255,.018); content: ""; pointer-events: none; }
+    .metric-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+    .metric-label svg { width: 15px; height: 15px; color: #7d91a8; }
+    .metric-value { margin-top: 13px; font-size: clamp(23px, 2.3vw, 30px); font-weight: 640; letter-spacing: -.045em; line-height: 1; }
+    .metric-value.compact { font-size: clamp(17px, 1.8vw, 23px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .metric-note { margin-top: 8px; color: var(--subtle); font-size: 12px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(360px, .85fr); align-items: start; gap: 16px; }
+    .column { display: grid; gap: 16px; min-width: 0; }
+    .panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: rgba(14,19,27,.94); }
+    .panel-head { display: flex; align-items: center; gap: 11px; padding: 17px 19px; border-bottom: 1px solid var(--line); }
+    .panel-icon { display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); color: #9ab2cc; }
+    .panel-icon svg { width: 16px; height: 16px; }
+    .panel-title-wrap { min-width: 0; }
+    .panel-title { margin: 0; font-size: 13px; font-weight: 620; letter-spacing: -.01em; }
+    .panel-caption { margin-top: 2px; color: var(--muted); font-size: 12px; }
+    .count { margin-left: auto; min-width: 25px; padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; color: #a8b5c5; font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; text-align: center; }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th { padding: 10px 17px; border-bottom: 1px solid var(--line); background: rgba(17,24,33,.65); color: var(--subtle); font-size: 12px; font-weight: 600; letter-spacing: .075em; text-transform: uppercase; white-space: nowrap; }
+    td { padding: 13px 17px; border-bottom: 1px solid rgba(32,43,57,.72); color: #c2ccd8; font-size: 12px; vertical-align: middle; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: rgba(255,255,255,.018); }
+    .primary-cell { color: var(--text); font-weight: 570; }
+    .secondary-cell { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; }
+    code, .mono { color: #afc0d3; font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; width: fit-content; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 999px; background: #151d27; color: #b7c3d1; font-size: 12px; font-weight: 560; white-space: nowrap; }
+    .badge::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ""; }
+    .badge.ready, .badge.running, .badge.live { border-color: #245340; background: var(--green-soft); color: var(--green); }
+    .badge.unreachable, .badge.error-state, .badge.offline { border-color: #613139; background: var(--red-soft); color: var(--red); }
+    .badge.leader { border-color: #2c5276; background: var(--accent-soft); color: #8bc7ff; }
+    .badge.pending, .badge.created, .badge.unknown { border-color: #594529; background: var(--amber-soft); color: var(--amber); }
+    .badge.plain { border-color: var(--line); background: var(--surface-raised); color: var(--muted); }
+    .empty { padding: 30px 20px; color: var(--muted); text-align: center; }
+    .empty strong { display: block; margin-bottom: 3px; color: #c3cedb; font-size: 12px; font-weight: 550; }
+    .empty span { font-size: 12px; }
+    .stack-list { display: grid; gap: 10px; padding: 13px; }
+    .stack-card { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: rgba(17,24,33,.62); }
+    .stack-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid rgba(32,43,57,.8); }
+    .stack-glyph { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid #29415b; border-radius: 8px; background: var(--accent-soft); color: #90c7fa; font-size: 12px; font-weight: 700; }
+    .stack-name { color: var(--text); font-size: 12px; font-weight: 600; }
+    .stack-meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .service-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(110px, 1.25fr) minmax(105px, 1fr); align-items: center; gap: 14px; padding: 12px 14px; }
+    .service-row + .service-row { border-top: 1px solid rgba(32,43,57,.58); }
+    .service-name { overflow: hidden; color: #dbe4ee; font-size: 12px; font-weight: 570; text-overflow: ellipsis; white-space: nowrap; }
+    .service-image { display: block; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+    .replica-copy { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .replica-copy strong { color: #cdd8e4; font-weight: 550; }
+    .replica-track { height: 4px; overflow: hidden; border-radius: 5px; background: #263241; }
+    .replica-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #388bcf, #74c3ff); }
+    .replica-fill.complete { background: linear-gradient(90deg, #31aa79, #6de0ac); }
+    .service-extra { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 7px; margin-top: -6px; color: var(--muted); font-size: 12px; }
+    .placement { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; background: #101721; }
+    .policy-note { display: flex; gap: 8px; margin: 0 14px 14px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; background: rgba(18,25,35,.58); color: var(--muted); font-size: 12px; }
+    .policy-note strong { color: #c4d0dc; font-weight: 550; }
+    .panel-foot { padding: 11px 17px; border-top: 1px solid var(--line); color: var(--subtle); font-size: 12px; }
+    footer { display: flex; justify-content: space-between; gap: 12px; padding: 19px 3px 0; color: var(--subtle); font-size: 12px; }
+    footer a { color: #8194aa; text-decoration: none; }
+    footer a:hover { color: var(--accent); }
+    @media (max-width: 1100px) {
+      .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .column.right { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+    }
+    @media (max-width: 700px) {
+      .shell { padding: 18px 14px 26px; }
+      .topbar { align-items: flex-start; gap: 14px; padding-bottom: 18px; }
+      .brand-mark { width: 38px; height: 38px; }
+      .brand-name { flex-wrap: wrap; font-size: 15px; }
+      .brand-subtitle { max-width: 48vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .top-actions { flex-direction: column-reverse; align-items: flex-end; gap: 5px; }
+      .connection { font-size: 12px; }
+      .button { min-height: 33px; padding: 0 9px; font-size: 11px; }
+      .page-heading { align-items: flex-start; flex-direction: column; gap: 8px; padding: 22px 0 16px; }
+      .heading-copy { font-size: 12px; }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-bottom: 14px; }
+      .metric { min-height: 105px; padding: 13px; border-radius: 12px; }
+      .metric-value { margin-top: 11px; font-size: 25px; }
+      .metric-value.compact { font-size: 16px; }
+      .layout, .column { gap: 13px; }
+      .column.right { grid-template-columns: minmax(0, 1fr); }
+      .panel-head { padding: 14px; }
+      .table-wrap table { min-width: 670px; }
+      th { padding: 9px 12px; }
+      td { padding: 11px 12px; }
+      .stack-list { padding: 9px; }
+      .service-row { grid-template-columns: minmax(82px, .9fr) minmax(90px, 1fr); gap: 9px 12px; padding: 11px; }
+      .service-row .replica { grid-column: 1 / -1; }
+      .service-extra { gap: 5px; margin-top: 0; }
+      footer { flex-direction: column; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
 </head>
 <body>
-<div class="container">
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M4 16.5 8.7 7l3.3 6 2.1-3.8L20 20H8.7L4 16.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M4 16.5 8.7 20M14.5 20 20 20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-name">Sparrow <span class="version">__SPARROW_VERSION__</span></div>
+          <div class="brand-subtitle" id="clusterName">Visão geral do cluster</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="connection" id="connection" role="status" aria-live="polite"><span class="connection-dot"></span><span id="connectionText">Conectando…</span></div>
+        <button class="button" id="refreshButton" type="button" onclick="refreshNow()" aria-label="Atualizar dados">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.2 7a5.3 5.3 0 0 0-9.6-2L2.3 6.4M2.3 3.6v2.8h2.8M2.8 9a5.3 5.3 0 0 0 9.6 2l1.3-1.4m0 2.8V9.6h-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Atualizar
+        </button>
+      </div>
+    </header>
 
-  <!-- Header -->
-  <header class="header">
-    <div class="header-left">
-      <div class="header-logo">S</div>
+    <section class="page-heading" aria-labelledby="pageTitle">
       <div>
-        <div class="header-title">Sparrow Dashboard</div>
-        <div class="header-subtitle" id="clusterName">Cluster · v0.1.0</div>
+        <h1 id="pageTitle">Visão geral do cluster</h1>
+        <p class="heading-copy">Saúde, serviços e tráfego em um só lugar.</p>
+      </div>
+      <div class="updated">Última atualização <strong id="updatedAt">aguardando dados</strong></div>
+    </section>
+
+    <div class="error" id="errorBanner" role="alert">
+      <span aria-hidden="true">!</span><div><strong>Não foi possível atualizar os dados</strong><span id="errorText"></span></div>
+    </div>
+
+    <section class="metrics" aria-label="Métricas do cluster">
+      <article class="metric">
+        <div class="metric-label"><svg viewBox="0 0 16 16" fill="none"><rect x="2.2" y="2.2" width="4.3" height="4.3" rx="1" stroke="currentColor"/><rect x="9.5" y="2.2" width="4.3" height="4.3" rx="1" stroke="currentColor"/><rect x="2.2" y="9.5" width="4.3" height="4.3" rx="1" stroke="currentColor"/><rect x="9.5" y="9.5" width="4.3" height="4.3" rx="1" stroke="currentColor"/></svg>Nós ativos</div>
+        <div class="metric-value" id="metricNodes">—</div><div class="metric-note" id="metricNodesNote">membros do cluster</div>
+      </article>
+      <article class="metric">
+        <div class="metric-label"><svg viewBox="0 0 16 16" fill="none"><path d="M8 1.8 13 4v3.5c0 3.1-2.1 5.5-5 6.7-2.9-1.2-5-3.6-5-6.7V4l5-2.2Z" stroke="currentColor"/><path d="m5.9 7.8 1.4 1.4 2.8-3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>Líder Raft</div>
+        <div class="metric-value compact" id="metricLeader">—</div><div class="metric-note" id="metricLeaderNote">eleição atual</div>
+      </article>
+      <article class="metric">
+        <div class="metric-label"><svg viewBox="0 0 16 16" fill="none"><path d="m8 1.8 5.4 3.1v6.2L8 14.2l-5.4-3.1V4.9L8 1.8Z" stroke="currentColor"/><path d="m2.8 4.9 5.2 3 5.2-3M8 8v6" stroke="currentColor" stroke-linejoin="round"/></svg>Stacks</div>
+        <div class="metric-value" id="metricStacks">—</div><div class="metric-note">configurações em execução</div>
+      </article>
+      <article class="metric">
+        <div class="metric-label"><svg viewBox="0 0 16 16" fill="none"><rect x="2" y="2.3" width="12" height="4" rx="1" stroke="currentColor"/><rect x="2" y="9.7" width="12" height="4" rx="1" stroke="currentColor"/><path d="M4.4 4.3h.1m-.1 7.4h.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>Serviços</div>
+        <div class="metric-value" id="metricServices">—</div><div class="metric-note" id="metricServicesNote">réplicas ativas / desejadas</div>
+      </article>
+      <article class="metric">
+        <div class="metric-label"><svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor"/><path d="M2.4 8h11.2M8 2.2c1.5 1.6 2.2 3.5 2.2 5.8S9.5 12.2 8 13.8C6.5 12.2 5.8 10.3 5.8 8S6.5 3.8 8 2.2Z" stroke="currentColor"/></svg>Domínios ingress</div>
+        <div class="metric-value" id="metricRoutes">—</div><div class="metric-note">rotas HTTP mapeadas</div>
+      </article>
+    </section>
+
+    <div class="layout">
+      <div class="column">
+        <section class="panel" aria-labelledby="nodesTitle">
+          <div class="panel-head">
+            <div class="panel-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="12" height="4.2" rx="1" stroke="currentColor"/><rect x="2" y="9.8" width="12" height="4.2" rx="1" stroke="currentColor"/><path d="M4.3 4.1h.1m-.1 7.8h.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></div>
+            <div class="panel-title-wrap"><h2 class="panel-title" id="nodesTitle">Cluster & nós</h2><div class="panel-caption">Membros Raft e contêineres observados</div></div>
+            <span class="count" id="nodeCount">0</span>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Nó</th><th>Endereço</th><th>Papel</th><th>Saúde</th><th>Contêineres</th><th>Heartbeat</th></tr></thead>
+            <tbody id="nodesBody"><tr><td colspan="6" class="empty"><strong>Carregando nós</strong><span>Aguardando resposta da API.</span></td></tr></tbody>
+          </table></div>
+          <div class="panel-foot">Contêineres refletem a última observação registrada pelo nó.</div>
+        </section>
+        <section class="panel" aria-labelledby="stacksTitle">
+          <div class="panel-head">
+            <div class="panel-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="m8 1.8 5.5 3.1v6.2L8 14.2l-5.5-3.1V4.9L8 1.8Z" stroke="currentColor"/><path d="m2.8 4.9 5.2 3 5.2-3M8 8v6" stroke="currentColor" stroke-linejoin="round"/></svg></div>
+            <div class="panel-title-wrap"><h2 class="panel-title" id="stacksTitle">Stacks & serviços</h2><div class="panel-caption">Réplicas e alocação por nó</div></div>
+            <span class="count" id="stackCount">0</span>
+          </div>
+          <div class="stack-list" id="stacksBody"><div class="empty"><strong>Carregando serviços</strong><span>Aguardando resposta da API.</span></div></div>
+        </section>
+      </div>
+
+      <div class="column right">
+        <section class="panel" aria-labelledby="routesTitle">
+          <div class="panel-head">
+            <div class="panel-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><circle cx="3.2" cy="8" r="1.5" stroke="currentColor"/><circle cx="12.8" cy="3.2" r="1.5" stroke="currentColor"/><circle cx="12.8" cy="12.8" r="1.5" stroke="currentColor"/><path d="M4.7 8h3.1a2 2 0 0 0 2-2V4.7m-2 3.3a2 2 0 0 1 2 2v1.3" stroke="currentColor" stroke-linecap="round"/></svg></div>
+            <div class="panel-title-wrap"><h2 class="panel-title" id="routesTitle">Ingress & proxy HTTP</h2><div class="panel-caption">Hosts e destinos configurados</div></div>
+            <span class="count" id="routeCount">0</span>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Host</th><th>Destino</th><th>Balanceamento</th></tr></thead>
+            <tbody id="routesBody"><tr><td colspan="3" class="empty"><strong>Carregando rotas</strong><span>Aguardando resposta da API.</span></td></tr></tbody>
+          </table></div>
+          <div class="policy-note"><span aria-hidden="true">ⓘ</span><span>Políticas disponíveis: <strong>round_robin</strong>, <strong>least_workload</strong> e <strong>preferred-node</strong>. A API de rotas atual não informa a política configurada por serviço.</span></div>
+        </section>
+        <section class="panel" aria-labelledby="liveTitle">
+          <div class="panel-head">
+            <div class="panel-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M1.8 8h2.4l1.5-4 3.1 8 1.7-4h3.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="8" r="6.2" stroke="currentColor" opacity=".5"/></svg></div>
+            <div class="panel-title-wrap"><h2 class="panel-title" id="liveTitle">Conectividade</h2><div class="panel-caption">Atualizações e transporte ativo</div></div>
+            <span class="badge plain" id="transportBadge">iniciando</span>
+          </div>
+          <div class="table-wrap"><table>
+            <tbody>
+              <tr><td class="primary-cell">Canal ao vivo</td><td id="liveStatus"><span class="badge pending">Conectando</span></td></tr>
+              <tr><td class="primary-cell">Fallback HTTP</td><td id="pollStatus"><span class="badge plain">Pronto · 15 s</span></td></tr>
+              <tr><td class="primary-cell">Último evento</td><td class="mono" id="eventTime">—</td></tr>
+              <tr><td class="primary-cell">API de saúde</td><td id="healthStatus"><span class="badge plain">Aguardando</span></td></tr>
+            </tbody>
+          </table></div>
+          <div class="panel-foot">Dados atualizados automaticamente por WebSocket e polling resiliente.</div>
+        </section>
       </div>
     </div>
-    <div class="header-right">
-      <span class="refresh-indicator">
-        <span class="refresh-dot" id="refreshDot"></span>
-        <span id="refreshTime">auto-refresh 30s</span>
-      </span>
-      <button onclick="refreshNow()" style="
-        background: #21262d; border: 1px solid #30363d; color: #c9d1d9;
-        padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 0.8rem;
-      ">Refresh</button>
-    </div>
-  </header>
 
-  <!-- Error Banner -->
-  <div class="error-banner" id="errorBanner"></div>
+    <footer><span>Sparrow Orchestrator <span aria-hidden="true">·</span> __SPARROW_VERSION__</span><a href="/api/v1/health">Verificar API de saúde ↗</a></footer>
+  </main>
+  <script>
+    (() => {
+      "use strict";
+      const POLL_MS = 15000;
+      const state = { nodes: [], services: [], stacks: [], routes: [], cluster: null, health: null, details: {}, wsData: null };
+      let socket = null;
+      let reconnectTimer = 0;
+      let reconnectDelay = 1000;
+      let busy = false;
+      let lastEvent = 0;
 
-  <!-- Stats Cards -->
-  <div class="stats-row" id="statsRow"></div>
+      const byId = id => document.getElementById(id);
+      const safe = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+      const list = value => Array.isArray(value) ? value : [];
+      const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+      const setText = (id, value) => { byId(id).textContent = value; };
 
-  <!-- Nodes Section -->
-  <div class="section">
-    <div class="section-header">
-      <span>&#127760;</span> Nodes
-      <span class="section-count" id="nodeCount">0</span>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Address</th>
-            <th>Role</th>
-            <th>Status</th>
-            <th>Containers</th>
-            <th>Heartbeat</th>
-          </tr>
-        </thead>
-        <tbody id="nodesBody">
-          <tr><td colspan="6" class="empty">Loading nodes...</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- Autoscale Section -->
-  <div class="section">
-    <div class="section-header">
-      <span>&#9881;</span> Autoscale Policies
-      <span class="section-count" id="autoscaleCount">0</span>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Service</th>
-            <th>Min</th>
-            <th>Max</th>
-            <th>CPU Target</th>
-            <th>Cooldown</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody id="autoscaleBody">
-          <tr><td colspan="6" class="empty">Loading autoscale policies...</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-
-  <!-- Footer -->
-  <div style="text-align:center; padding:1.5rem 0 0.5rem; font-size:0.75rem; color:#484f58;">
-    Sparrow Orchestrator · <a href="/api/v1/health">API Health</a>
-  </div>
-
-</div>
-
-<script>
-(async function() {
-  'use strict';
-
-  const REFRESH_MS = 30000;
-  let refreshTimer = null;
-  let lastRefresh = Date.now();
-  let ws = null;
-
-  // ── WebSocket connection ──
-
-  function connectWs() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${location.host}/ws/dashboard`;
-    ws = new WebSocket(url);
-
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        renderAll(data);
-        lastRefresh = Date.now();
-      } catch (e) {
-        console.error('WS parse error:', e);
+      async function apiGet(path) {
+        const response = await fetch(path, { headers: { Accept: "application/json" }, cache: "no-store" });
+        if (!response.ok) throw new Error(path + " respondeu HTTP " + response.status);
+        return response.json();
       }
-    };
-
-    ws.onclose = () => {
-      // Reconnect after 3s
-      setTimeout(connectWs, 3000);
-    };
-
-    ws.onerror = () => {
-      ws.close();
-    };
-  }
-
-  // ── Render from WS data (no HTTP fetch needed) ──
-
-  function renderAll(data) {
-    hideError();
-    const dot = document.getElementById('refreshDot');
-
-    try {
-      // Header
-      document.getElementById('nodeCount').textContent = data.node_count || 0;
-      document.getElementById('routeCount').textContent = (data.routes || []).length;
-      const svcs = data.services || [];
-      document.getElementById('serviceCount').textContent = svcs.length;
-      const totalReplicas = svcs.reduce((sum, s) => sum + (s.replicas || 0), 0);
-      document.getElementById('replicaCount').textContent = totalReplicas;
-
-      // Services table
-      const svcBody = document.getElementById('serviceBody');
-      if (svcs.length === 0) {
-        svcBody.innerHTML = '<tr><td colspan="7" class="empty">No services</td></tr>';
-      } else {
-        svcBody.innerHTML = svcs.map(s => {
-          const ports = (s.ports || []).map(p => `${p.published}:${p.target}`).join(', ') || '—';
-          return `<tr>
-            <td><strong>${esc(s.name)}</strong></td>
-            <td><code>${esc(s.image)}</code></td>
-            <td>${s.replicas || 0}</td>
-            <td>${esc(ports)}</td>
-            <td>${esc(s.id)}</td>
-            <td>${s.created_at ? esc(new Date(s.created_at).toLocaleString()) : '—'}</td>
-            <td>${s.updated_at ? esc(new Date(s.updated_at).toLocaleString()) : '—'}</td>
-          </tr>`;
-        }).join('');
+      function setConnection(mode, text) {
+        const el = byId("connection");
+        el.className = "connection " + mode;
+        setText("connectionText", text);
+        setText("transportBadge", mode === "live" ? "ao vivo" : mode === "polling" ? "polling HTTP" : mode === "offline" ? "sem conexão" : "conectando");
+        byId("liveStatus").innerHTML = '<span class="badge ' + (mode === "live" ? "live" : mode === "offline" ? "offline" : "pending") + '">' + safe(text) + "</span>";
+        setText("pollStatus", mode === "live" ? "Pronto · " + POLL_MS / 1000 + " s" : "Ativo · " + POLL_MS / 1000 + " s");
       }
-
-      // Nodes table
-      const nodes = data.nodes || [];
-      const nodesBody = document.getElementById('nodesBody');
-      if (nodes.length === 0) {
-        nodesBody.innerHTML = '<tr><td colspan="6" class="empty">No nodes registered</td></tr>';
-      } else {
-        nodesBody.innerHTML = nodes.map(n => `
-          <tr>
-            <td><strong>${esc(n.name)}</strong></td>
-            <td>${esc(n.addr)}</td>
-            <td>${statusBadge(n.status, n.role)}</td>
-            <td>${statusBadge(n.status)}</td>
-            <td>${n.containers || 0}</td>
-            <td style="font-size:0.8rem;color:#8b949e;">${n.last_heartbeat ? timeAgo(n.last_heartbeat) : '—'}</td>
-          </tr>
-        `).join('');
+      function showError(message) {
+        byId("errorText").textContent = message;
+        byId("errorBanner").classList.add("show");
       }
-
-      // Routes table
-      const routes = data.routes || [];
-      document.getElementById('routeCount').textContent = routes.length;
-      const routeBody = document.getElementById('routeBody');
-      if (routes.length === 0) {
-        routeBody.innerHTML = '<tr><td colspan="4" class="empty">No proxy routes</td></tr>';
-      } else {
-        routeBody.innerHTML = routes.map(r => `
-          <tr>
-            <td><strong>${esc(r.domain)}</strong></td>
-            <td>→ ${r.target_port}</td>
-            <td>${esc(r.service)}</td>
-            <td>${r.tls ? '<span class="badge badge-active">TLS</span>' : '<span class="badge badge-worker">plain</span>'}</td>
-          </tr>
-        `).join('');
+      function clearError() { byId("errorBanner").classList.remove("show"); }
+      function emptyRow(title, detail, columns) {
+        return '<tr><td colspan="' + columns + '" class="empty"><strong>' + safe(title) + '</strong><span>' + safe(detail) + "</span></td></tr>";
       }
-
-      document.getElementById('refreshTime').textContent = 'live';
-      dot.classList.remove('loading');
-
-    } catch (err) {
-      showError('Render error: ' + err.message);
-    }
-  }
-
-  // ── Fallback refresh (HTTP polling) ──
-
-  async function refresh() {
-
-  function showError(msg) {
-    const el = document.getElementById('errorBanner');
-    el.textContent = msg;
-    el.classList.add('show');
-  }
-
-  function hideError() {
-    document.getElementById('errorBanner').classList.remove('show');
-  }
-
-  // ── Render helpers ──
-
-  function statusBadge(status, role) {
-    if (role === 'leader') return '<span class="badge badge-leader">leader</span>';
-    if (status === 'ready') return '<span class="badge badge-ready">ready</span>';
-    if (status === 'unreachable') return '<span class="badge badge-unreachable">unreachable</span>';
-    return `<span class="badge badge-worker">${status}</span>`;
-  }
-
-  function autoBadge(paused) {
-    return paused
-      ? '<span class="badge badge-paused">paused</span>'
-      : '<span class="badge badge-active">active</span>';
-  }
-
-  function cpuBar(value, target) {
-    const pct = target > 0 ? Math.round((value / target) * 100) : 0;
-    const cls = pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'low';
-    const barPct = Math.min(pct, 100);
-    return `<div class="cpu-bar-wrap">
-      <span style="min-width:36px;font-size:0.8rem;">${value.toFixed(1)}%</span>
-      <div class="cpu-bar-bg"><div class="cpu-bar-fill ${cls}" style="width:${barPct}%"></div></div>
-      <span style="font-size:0.75rem;color:#8b949e;min-width:40px;">target ${target}%</span>
-    </div>`;
-  }
-
-  function timeAgo(ts) {
-    const sec = Math.floor((Date.now() / 1000) - ts);
-    if (sec < 60) return sec + 's ago';
-    if (sec < 3600) return Math.floor(sec / 60) + 'm ago';
-    return Math.floor(sec / 3600) + 'h ago';
-  }
-
-  // ── Main render ──
-
-  async function refresh() {
-    const dot = document.getElementById('refreshDot');
-    dot.classList.add('loading');
-
-    try {
-      hideError();
-
-      const [healthData, nodesData, clusterData, autoscaleData] = await Promise.all([
-        apiGet('/api/v1/health'),
-        apiGet('/api/v1/nodes'),
-        apiGet('/api/v1/cluster/status').catch(() => null),
-        apiGet('/api/v1/autoscale'),
-      ]);
-
-      // Cluster name
-      const ver = healthData.version || '0.1.0';
-      const cName = clusterData ? clusterData.name : 'sparrow';
-      document.getElementById('clusterName').textContent = cName + ' · v' + ver;
-
-      // Stats cards
-      const statsEl = document.getElementById('statsRow');
-      if (clusterData) {
-        statsEl.innerHTML = `
-          <div class="stat-card">
-            <div class="stat-label">Nodes Total</div>
-            <div class="stat-value blue">${clusterData.nodes_total}</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Ready</div>
-            <div class="stat-value green">${clusterData.nodes_ready}</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Unreachable</div>
-            <div class="stat-value ${clusterData.nodes_unreachable > 0 ? 'red' : 'green'}">${clusterData.nodes_unreachable}</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Policies</div>
-            <div class="stat-value blue">${Array.isArray(autoscaleData) ? autoscaleData.length : 0}</div>
-          </div>
-        `;
-      } else {
-        statsEl.innerHTML = `
-          <div class="stat-card">
-            <div class="stat-label">Nodes</div>
-            <div class="stat-value blue">${nodesData.length}</div>
-          </div>
-          <div class="stat-card">
-            <div class="stat-label">Policies</div>
-            <div class="stat-value blue">${Array.isArray(autoscaleData) ? autoscaleData.length : 0}</div>
-          </div>
-        `;
+      function badge(label, kind) { return '<span class="badge ' + kind + '">' + safe(label) + "</span>"; }
+      function timeAgo(epoch) {
+        const seconds = Math.max(0, Math.floor(Date.now() / 1000 - number(epoch)));
+        if (!epoch) return "—";
+        if (seconds < 60) return "há " + seconds + " s";
+        if (seconds < 3600) return "há " + Math.floor(seconds / 60) + " min";
+        return "há " + Math.floor(seconds / 3600) + " h";
       }
-
-      // Nodes table
-      document.getElementById('nodeCount').textContent = nodesData.length;
-      const nodesBody = document.getElementById('nodesBody');
-      if (nodesData.length === 0) {
-        nodesBody.innerHTML = '<tr><td colspan="6" class="empty">No nodes registered</td></tr>';
-      } else {
-        nodesBody.innerHTML = nodesData.map(n => `
-          <tr>
-            <td><strong>${esc(n.name)}</strong></td>
-            <td>${esc(n.addr)}</td>
-            <td>${statusBadge(n.status, n.role)}</td>
-            <td>${statusBadge(n.status)}</td>
-            <td>${n.containers}</td>
-            <td style="font-size:0.8rem;color:#8b949e;">${timeAgo(n.last_heartbeat)}</td>
-          </tr>
-        `).join('');
+      function roleOf(node, leader) {
+        const id = String(node.id ?? "");
+        const isLeader = leader != null && (String(leader) === id || String(leader) === String(node.name));
+        return isLeader || String(node.role).toLowerCase() === "leader" ? "leader" : "worker";
       }
-
-      // Autoscale table
-      const policies = Array.isArray(autoscaleData) ? autoscaleData : [];
-      document.getElementById('autoscaleCount').textContent = policies.length;
-      const autoBody = document.getElementById('autoscaleBody');
-      if (policies.length === 0) {
-        autoBody.innerHTML = '<tr><td colspan="6" class="empty">No autoscale policies configured</td></tr>';
-      } else {
-        autoBody.innerHTML = policies.map(p => `
-          <tr>
-            <td><strong>${esc(p.service_id)}</strong></td>
-            <td>${p.min_replicas}</td>
-            <td>${p.max_replicas}</td>
-            <td>${cpuBar(p.cpu_target_percent, p.cpu_target_percent)}</td>
-            <td style="font-size:0.8rem;color:#8b949e;">${p.cooldown_seconds || 0}s</td>
-            <td>${autoBadge(p.paused)}</td>
-          </tr>
-        `).join('');
+      function nodeLabel(id) {
+        const node = state.nodes.find(item => String(item.id) === String(id));
+        return node ? (node.name || node.addr || "nó " + id) : "nó " + id;
       }
-
-      lastRefresh = Date.now();
-      document.getElementById('refreshTime').textContent = 'just now';
-
-    } catch (err) {
-      showError('Failed to load dashboard: ' + err.message);
-      console.error('Dashboard refresh error:', err);
-    } finally {
-      dot.classList.remove('loading');
-    }
-  }
-
-  function esc(s) {
-    if (typeof s !== 'string') s = String(s);
-    const d = document.createElement('div');
-    d.textContent = s;
-    return d.innerHTML;
-  }
-
-  // ── Refresh timer ──
-
-  function startTimer() {
-    if (refreshTimer) clearInterval(refreshTimer);
-    refreshTimer = setInterval(() => {
-      const sec = Math.floor((REFRESH_MS - (Date.now() - lastRefresh)) / 1000);
-      document.getElementById('refreshTime').textContent = Math.max(0, sec) + 's';
-      if (sec <= 0) refresh();
-    }, 1000);
-  }
-
-  window.refreshNow = function() {
-    refresh();
-  };
-
-  // ── Init ──
-
-  // Connect WebSocket for live updates
-  connectWs();
-
-  // Keep timer as fallback (slower interval when WebSocket is active)
-  const FALLBACK_REFRESH_MS = 60000;
-  if (refreshTimer) clearInterval(refreshTimer);
-  refreshTimer = setInterval(() => {
-    const sec = Math.floor((FALLBACK_REFRESH_MS - (Date.now() - lastRefresh)) / 1000);
-    document.getElementById('refreshTime').textContent = (ws && ws.readyState === WebSocket.OPEN) ? 'live' : Math.max(0, sec) + 's';
-    if (sec <= 0 && (!ws || ws.readyState !== WebSocket.OPEN)) refresh();
-  }, 1000);
-
-})();
-</script>
+      function activeContainers(service) {
+        const detail = state.details[String(service.id)];
+        return detail && Array.isArray(detail.containers)
+          ? detail.containers.filter(container => String(container.state).toLowerCase() === "running")
+          : [];
+      }
+      function renderMetrics() {
+        const nodes = state.nodes;
+        const ready = nodes.filter(node => String(node.status).toLowerCase() === "ready").length;
+        const leader = state.cluster && state.cluster.raft_leader;
+        const leaderNode = nodes.find(node => String(node.id) === String(leader) || String(node.name) === String(leader));
+        const stackCount = state.stacks.length;
+        const services = state.services;
+        const desired = services.reduce((sum, service) => sum + number(service.desired_replicas ?? service.replicas), 0);
+        const active = services.reduce((sum, service) => sum + activeContainers(service).length, 0);
+        setText("metricNodes", nodes.length ? ready + " / " + nodes.length : "0");
+        setText("metricNodesNote", "nós saudáveis no cluster");
+        setText("metricLeader", leaderNode ? (leaderNode.name || "nó " + leaderNode.id) : leader == null ? "Não eleito" : "nó " + leader);
+        setText("metricLeaderNote", leader == null ? "sem líder informado" : "eleição Raft atual");
+        setText("metricStacks", stackCount);
+        setText("metricServices", services.length);
+        setText("metricServicesNote", active + " ativas / " + desired + " desejadas");
+        setText("metricRoutes", state.routes.length);
+        setText("nodeCount", nodes.length);
+        setText("stackCount", stackCount);
+        setText("routeCount", state.routes.length);
+        if (state.cluster && state.cluster.name) setText("clusterName", state.cluster.name + " · cluster");
+      }
+      function renderNodes() {
+        const nodes = state.nodes;
+        if (!nodes.length) { byId("nodesBody").innerHTML = emptyRow("Nenhum nó registrado", "Os nós aparecerão aqui quando entrarem no cluster.", 6); return; }
+        byId("nodesBody").innerHTML = nodes.map(node => {
+          const role = roleOf(node, state.cluster && state.cluster.raft_leader);
+          const status = String(node.status || "unknown").toLowerCase();
+          const statusKind = status === "ready" ? "ready" : status === "unreachable" ? "unreachable" : status === "unknown" ? "unknown" : "plain";
+          const containers = number(node.containers);
+          const heartbeat = node.last_heartbeat ? timeAgo(node.last_heartbeat) : "—";
+          return "<tr><td><span class=\"primary-cell\">" + safe(node.name || "nó " + node.id) + '</span><span class="secondary-cell mono">#' + safe(node.id) + "</span></td><td class=\"mono\">" + safe(node.addr || "—") + "</td><td>" + badge(role === "leader" ? "Líder Raft" : "Seguidor", role) + "</td><td>" + badge(status === "ready" ? "Saudável" : status === "unreachable" ? "Inacessível" : status, statusKind) + '</td><td><span class="primary-cell">' + containers + '</span><span class="secondary-cell">' + (containers === 1 ? "contêiner" : "contêineres") + "</span></td><td class=\"secondary-cell\">" + safe(heartbeat) + "</td></tr>";
+        }).join("");
+      }
+      function portLabel(port) {
+        const published = port.published ?? port.published_port ?? port.host_port;
+        const target = port.target ?? port.target_port ?? port.container_port;
+        if (published == null && target == null) return "";
+        return (published == null ? "" : published + " → ") + (target == null ? "" : target + (port.protocol ? "/" + port.protocol : ""));
+      }
+      function renderStacks() {
+        const services = state.services;
+        if (!services.length) { byId("stacksBody").innerHTML = '<div class="empty"><strong>Nenhum serviço implantado</strong><span>Stacks e serviços ativos aparecerão aqui.</span></div>'; return; }
+        const groups = new Map();
+        state.stacks.forEach(stack => groups.set(String(stack.name), []));
+        services.forEach(service => {
+          const stack = (state.stacks.find(item => list(item.services).includes(service.name)) || {}).name || "Sem stack";
+          if (!groups.has(stack)) groups.set(stack, []);
+          groups.get(stack).push(service);
+        });
+        byId("stacksBody").innerHTML = Array.from(groups.entries()).map(([name, members]) => {
+          const rows = members.length ? members.map(service => {
+            const desired = number(service.desired_replicas ?? service.replicas);
+            const running = activeContainers(service);
+            const pct = desired ? Math.min(100, Math.round(running.length / desired * 100)) : 0;
+            const ports = list(service.ports).map(portLabel).filter(Boolean);
+            const placements = running.map(container => nodeLabel(container.node_id));
+            return '<div class="service-row"><div><div class="service-name" title="' + safe(service.name) + '">' + safe(service.name) + '</div><span class="service-image mono" title="' + safe(service.image) + '">' + safe(service.image || "imagem não informada") + '</span></div><div class="replica"><div class="replica-copy"><span>Réplicas</span><strong>' + running.length + " / " + desired + '</strong></div><div class="replica-track" role="progressbar" aria-label="Réplicas ativas" aria-valuemin="0" aria-valuemax="' + desired + '" aria-valuenow="' + running.length + '"><div class="replica-fill ' + (pct >= 100 && desired > 0 ? "complete" : "") + '" style="width:' + pct + '%"></div></div></div><div class="service-extra">' + (placements.length ? placements.map(node => '<span class="placement">↗ ' + safe(node) + "</span>").join("") : '<span class="placement">sem contêiner em execução</span>') + ports.map(port => '<span class="placement">porta ' + safe(port) + "</span>").join("") + "</div></div>";
+          }).join("") : '<div class="empty"><strong>Stack sem serviço disponível</strong><span>A lista da API não retornou serviços para esta stack.</span></div>';
+          return '<article class="stack-card"><div class="stack-head"><span class="stack-glyph" aria-hidden="true">S</span><span class="stack-name">' + safe(name) + '</span><span class="stack-meta">' + members.length + (members.length === 1 ? " serviço" : " serviços") + "</span></div>" + rows + "</article>";
+        }).join("");
+      }
+      function renderRoutes() {
+        const routes = state.routes;
+        if (!routes.length) { byId("routesBody").innerHTML = emptyRow("Nenhuma rota configurada", "Hosts do proxy HTTP aparecerão aqui.", 3); return; }
+        byId("routesBody").innerHTML = routes.map(route => {
+          const service = route.service_name ?? route.service ?? "—";
+          return "<tr><td><span class=\"primary-cell\">" + safe(route.domain || route.host || "—") + "</span><span class=\"secondary-cell\">" + (route.tls ? badge("TLS", "ready") : "HTTP") + "</span></td><td><span class=\"primary-cell\">:" + safe(route.target_port ?? "—") + '</span><span class="secondary-cell">' + safe(service) + '</span></td><td><span class="badge plain">Não informada</span></td></tr>';
+        }).join("");
+      }
+      function render() {
+        renderMetrics();
+        renderNodes();
+        renderStacks();
+        renderRoutes();
+      }
+      async function refreshNow() {
+        if (busy) return;
+        busy = true;
+        byId("refreshButton").setAttribute("aria-busy", "true");
+        try {
+          const results = await Promise.allSettled([
+            apiGet("/api/v1/health"),
+            apiGet("/api/v1/nodes"),
+            apiGet("/api/v1/cluster/status"),
+            apiGet("/api/v1/services"),
+            apiGet("/api/v1/stacks"),
+            apiGet("/api/v1/proxy/routes")
+          ]);
+          const paths = ["health", "nodes", "cluster", "services", "stacks", "routes"];
+          const failures = [];
+          results.forEach((result, index) => {
+            if (result.status === "fulfilled") {
+              const value = result.value;
+              state[paths[index]] = paths[index] === "health" || paths[index] === "cluster" ? value : list(value);
+            } else failures.push(result.reason && result.reason.message ? result.reason.message : paths[index]);
+          });
+          const details = await Promise.allSettled(state.services.map(service => apiGet("/api/v1/services/" + encodeURIComponent(service.id))));
+          details.forEach((result, index) => {
+            if (result.status === "fulfilled") state.details[String(state.services[index].id)] = result.value;
+          });
+          if (state.wsData) {
+            if (!state.nodes.length) state.nodes = list(state.wsData.nodes);
+            if (!state.routes.length) state.routes = list(state.wsData.routes);
+            if (!state.services.length) state.services = list(state.wsData.services);
+          }
+          render();
+          if (state.health && state.health.status !== "error") byId("healthStatus").innerHTML = badge("Disponível", "ready");
+          else byId("healthStatus").innerHTML = badge("Indisponível", "unreachable");
+          if (failures.length === paths.length) {
+            setConnection(socket && socket.readyState === WebSocket.OPEN ? "live" : "offline", socket && socket.readyState === WebSocket.OPEN ? "WebSocket ao vivo" : "Sem conexão");
+            showError("A API não respondeu às consultas HTTP. Verifique se o Sparrow está acessível.");
+          } else {
+            clearError();
+            if (!socket || socket.readyState !== WebSocket.OPEN) setConnection("polling", "Polling HTTP");
+            setText("updatedAt", new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+          }
+        } catch (error) {
+          showError(error && error.message ? error.message : "Falha inesperada ao atualizar.");
+          if (!socket || socket.readyState !== WebSocket.OPEN) setConnection("offline", "Sem conexão");
+        } finally {
+          busy = false;
+          byId("refreshButton").setAttribute("aria-busy", "false");
+        }
+      }
+      function connectWebSocket() {
+        if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
+        const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        try {
+          socket = new WebSocket(protocol + "//" + location.host + "/ws/dashboard");
+        } catch (_) {
+          setConnection("polling", "Polling HTTP");
+          scheduleReconnect();
+          return;
+        }
+        socket.addEventListener("open", () => {
+          reconnectDelay = 1000;
+          setConnection("live", "WebSocket ao vivo");
+        });
+        socket.addEventListener("message", event => {
+          try {
+            const data = JSON.parse(event.data);
+            state.wsData = data;
+            if (!state.nodes.length) state.nodes = list(data.nodes);
+            if (!state.services.length) state.services = list(data.services);
+            if (!state.routes.length) state.routes = list(data.routes);
+            lastEvent = Date.now();
+            setText("eventTime", new Date(lastEvent).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+            setText("updatedAt", new Date(lastEvent).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+            setConnection("live", "WebSocket ao vivo");
+            render();
+            clearError();
+          } catch (_) {
+            showError("O WebSocket enviou um evento em formato inválido.");
+          }
+        });
+        socket.addEventListener("close", () => {
+          setConnection("polling", "Polling HTTP");
+          scheduleReconnect();
+        });
+        socket.addEventListener("error", () => {
+          try { socket.close(); } catch (_) { scheduleReconnect(); }
+        });
+      }
+      function scheduleReconnect() {
+        if (reconnectTimer) return;
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = 0;
+          connectWebSocket();
+          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        }, reconnectDelay);
+      }
+      window.refreshNow = refreshNow;
+      connectWebSocket();
+      refreshNow();
+      window.setInterval(refreshNow, POLL_MS);
+    })();
+  </script>
 </body>
 </html>

@@ -165,6 +165,33 @@ pub enum ClusterAction {
         advertise: Option<String>,
     },
 
+    /// Resume this node from its existing Raft stores without initializing a cluster.
+    Resume {
+        /// Existing local Raft node ID.
+        #[arg(long, default_value_t = 1)]
+        node_id: u64,
+    },
+
+    /// Pin the founder identity on an empty joining node before bootstrap.
+    /// Obtain the fingerprint and generation through a trusted admin channel.
+    PinFounder {
+        #[arg(long)]
+        generation: u64,
+        #[arg(long)]
+        fingerprint: String,
+    },
+
+    /// Pin a non-founder Raft leader identity on an empty joining node when
+    /// joining after leadership failover.
+    PinLeader {
+        #[arg(long)]
+        node_id: u64,
+        #[arg(long)]
+        generation: u64,
+        #[arg(long)]
+        fingerprint: String,
+    },
+
     /// Join an existing cluster
     Join {
         /// Leader address
@@ -174,14 +201,12 @@ pub enum ClusterAction {
         #[arg(long)]
         listen: Option<String>,
 
-        /// Join token (SPARJOIN.<node-id>.<ca-pem-b64>.<ca-key-b64>)
+        /// Disabled: the legacy SPARJOIN2 token embeds the permanent node private key.
         #[arg(long)]
         token: String,
     },
 
-    /// Print a join token for a new node (run on the leader).
-    /// The token embeds the CA cert + CA key so the joiner mints a cert
-    /// the leader already trusts — no manual ca.pem copy.
+    /// Disabled until key-bound, one-use admission and revocation are implemented.
     JoinToken {
         /// Node id for the joiner (must be unique in the cluster)
         #[arg(long)]
@@ -190,6 +215,61 @@ pub enum ClusterAction {
         /// Advertised address of the joiner (host:port or ip:port)
         #[arg(long)]
         addr: String,
+
+        /// Hostname/IP advertised by the joining node (used in its certificate SAN)
+        #[arg(long)]
+        node_address: Option<String>,
+    },
+
+    /// Approve a prepared node CSR through the local OS-protected leader socket.
+    /// This issues and stores a certificate and registers the node as a learner.
+    AdmitNode {
+        #[arg(long)]
+        node_id: u64,
+        #[arg(long)]
+        generation: u64,
+        #[arg(long)]
+        address: String,
+        #[arg(long)]
+        csr: String,
+        /// Explicitly confirm the CSR SPKI SHA-256 fingerprint displayed by `node prepare`.
+        #[arg(long)]
+        approve_fingerprint: String,
+        /// Optional path to a recoverable cluster CA signing key PEM (used locally in memory, never persisted to non-issuer nodes).
+        #[arg(long)]
+        ca_key: Option<String>,
+        /// Optional path to the cluster CA certificate PEM when `--ca-key` is supplied (defaults to `<data_dir>/certs/ca.pem`).
+        #[arg(long)]
+        ca: Option<String>,
+    },
+
+    /// Join an existing cluster using an operator-approved CSR certificate and pinned founder identity.
+    JoinAdmitted {
+        /// Leader Raft address (host:port)
+        addr: String,
+
+        /// Admitted Raft node ID (>= 2)
+        #[arg(long)]
+        node_id: u64,
+
+        /// Path to cluster CA certificate PEM
+        #[arg(long)]
+        ca: String,
+
+        /// Path to this node's admitted certificate PEM issued by `cluster admit-node`
+        #[arg(long)]
+        cert: String,
+
+        /// This node's advertised Raft address (host:port)
+        #[arg(long)]
+        listen: Option<String>,
+    },
+
+    /// Promote an admitted, caught-up learner to voter through the local OS-protected leader socket.
+    Promote {
+        /// Admitted Raft node ID (>= 2)
+        #[arg(long)]
+        node_id: u64,
     },
 
     /// Show cluster status
@@ -330,6 +410,16 @@ pub enum StackAction {
 
 #[derive(Subcommand, Debug)]
 pub enum NodeAction {
+    /// Generate a local operational key and PKCS#10 request for administrator review
+    Prepare {
+        /// Raft node ID assigned by the cluster administrator
+        #[arg(long)]
+        node_id: u64,
+        /// Advertised host:port (or IP:port) for the node
+        #[arg(long)]
+        address: String,
+    },
+
     /// List nodes
     List,
 
@@ -975,7 +1065,7 @@ mod tests {
         ]);
         if let Command::Cluster { action } = &cmd {
             assert!(
-                matches!(action, ClusterAction::JoinToken { node_id, addr } if *node_id == 3 && addr == "10.0.0.3:7443")
+                matches!(action, ClusterAction::JoinToken { node_id, addr, node_address } if *node_id == 3 && addr == "10.0.0.3:7443" && node_address.is_none())
             );
         } else {
             panic!();

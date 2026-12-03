@@ -18,6 +18,7 @@ pub mod crypto;
 pub mod deploy;
 pub mod error;
 pub mod network;
+pub mod secure_fs;
 pub mod state;
 pub mod vault;
 pub use config::*;

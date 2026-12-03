@@ -44,6 +44,34 @@ pub struct ClusterConfig {
     /// Optional client key path for mTLS
     #[serde(default)]
     pub tls_key: Option<String>,
+
+    /// Optional, explicitly enabled host WireGuard overlay. Peer discovery is static for now.
+    #[serde(default)]
+    pub overlay: OverlayConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverlayConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_overlay_port")]
+    pub listen_port: u16,
+    /// Publicly reachable UDP endpoint required for Raft peer synchronization.
+    #[serde(default)]
+    pub advertise_endpoint: Option<String>,
+    #[serde(default)]
+    pub peers: Vec<crate::network::OverlayPeer>,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_port: default_overlay_port(),
+            advertise_endpoint: None,
+            peers: Vec::new(),
+        }
+    }
 }
 
 impl Default for ClusterConfig {
@@ -57,6 +85,7 @@ impl Default for ClusterConfig {
             tls_ca: None,
             tls_cert: None,
             tls_key: None,
+            overlay: OverlayConfig::default(),
         }
     }
 }
@@ -158,6 +187,9 @@ fn default_listen() -> String {
 fn default_proxy_port() -> u16 {
     7445
 }
+fn default_overlay_port() -> u16 {
+    51820
+}
 fn default_runtime_backend() -> String {
     "podman".to_string()
 }
@@ -183,6 +215,7 @@ impl Default for SparrowConfig {
                 tls_ca: None,
                 tls_cert: None,
                 tls_key: None,
+                overlay: OverlayConfig::default(),
             },
             runtime: RuntimeConfig {
                 backend: "podman".to_string(),
@@ -270,6 +303,9 @@ mod tests {
         assert_eq!(cfg.cluster.proxy_port, 7445);
         assert_eq!(cfg.cluster.data_dir, "/var/lib/sparrow");
         assert_eq!(cfg.cluster.tls_ca, None);
+        assert!(!cfg.cluster.overlay.enabled);
+        assert_eq!(cfg.cluster.overlay.listen_port, 51820);
+        assert!(cfg.cluster.overlay.peers.is_empty());
         assert_eq!(cfg.runtime.backend, "podman");
         assert!(cfg.runtime.rootless);
         assert_eq!(cfg.logging.level, "info");
@@ -288,6 +324,13 @@ mod tests {
         cfg.cluster.raft_port = Some(9999);
         cfg.cluster.proxy_port = 9998;
         cfg.cluster.data_dir = "/tmp/sparrow-test".into();
+        cfg.cluster.overlay.enabled = true;
+        cfg.cluster.overlay.listen_port = 51821;
+        cfg.cluster.overlay.peers.push(crate::network::OverlayPeer {
+            node_id: 2,
+            public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+            endpoint: "node-2.example.net:51820".to_string(),
+        });
         cfg.runtime.backend = "docker".into();
         cfg.runtime.rootless = false;
         cfg.logging.level = "debug".into();
@@ -303,6 +346,14 @@ mod tests {
         assert_eq!(recovered.cluster.raft_port, Some(9999));
         assert_eq!(recovered.cluster.proxy_port, 9998);
         assert_eq!(recovered.cluster.data_dir, "/tmp/sparrow-test");
+        assert!(recovered.cluster.overlay.enabled);
+        assert_eq!(recovered.cluster.overlay.listen_port, 51821);
+        assert_eq!(recovered.cluster.overlay.peers.len(), 1);
+        assert_eq!(recovered.cluster.overlay.peers[0].node_id, 2);
+        assert_eq!(
+            recovered.cluster.overlay.peers[0].endpoint,
+            "node-2.example.net:51820"
+        );
         assert_eq!(recovered.runtime.backend, "docker");
         assert!(!recovered.runtime.rootless);
         assert_eq!(recovered.logging.level, "debug");

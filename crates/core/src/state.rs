@@ -8,26 +8,52 @@ use std::sync::Mutex;
 pub struct StateStore {
     conn: Mutex<Connection>,
     db_path: String,
+    _inode_lease: crate::secure_fs::SqliteInodeLease,
+}
+
+/// Raft-owned command fields needed to rebuild the local materialized projection.
+/// Kept in core so the state layer does not depend on the Raft crate.
+#[derive(Debug, Clone)]
+pub struct ProjectionRequest {
+    pub service_id: String,
+    pub operation: String,
+    pub payload: Vec<u8>,
 }
 
 impl StateStore {
     pub fn new(path: &str) -> anyhow::Result<Self> {
-        let path = Path::new(path);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=1000;",
-        )?;
+        let is_memory = path == ":memory:";
+        let path_ref = Path::new(path);
+        let (conn, pre_open_ids, inode_lease) = if !is_memory {
+            let secured = crate::secure_fs::open_secured_sqlite_connection(path_ref, |conn| {
+                conn.execute_batch(
+                    "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=1000;",
+                )?;
+                Ok(())
+            })?;
+            (secured.conn, Some(secured.pre_open_ids), secured.lease)
+        } else {
+            let conn = Connection::open(path_ref)?;
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=1000;",
+            )?;
+            (
+                conn,
+                None,
+                crate::secure_fs::SqliteInodeLease::noop_memory(),
+            )
+        };
 
         let store = Self {
             conn: Mutex::new(conn),
-            db_path: path.to_string_lossy().to_string(),
+            db_path: path_ref.to_string_lossy().to_string(),
+            _inode_lease: inode_lease,
         };
         store.migrate()?;
         store.wal_checkpoint();
+        if let Some(ref ids) = pre_open_ids {
+            crate::secure_fs::secure_sqlite_files_post_open_with_identity(path_ref, Some(ids))?;
+        }
         Ok(store)
     }
 
@@ -157,6 +183,22 @@ impl StateStore {
                 enabled     INTEGER NOT NULL DEFAULT 1,
                 created_at  TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS overlay_peers (
+                node_id INTEGER PRIMARY KEY,
+                public_key TEXT NOT NULL UNIQUE,
+                endpoint TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS overlay_peer_revocations (
+                node_id INTEGER PRIMARY KEY,
+                revoked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS raft_applier_cursor (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                log_index INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO raft_applier_cursor (id, log_index) VALUES (1, 0);
+            INSERT OR IGNORE INTO schema_version (version) VALUES (9);
 
             INSERT OR IGNORE INTO schema_version (version) VALUES (1);
 
@@ -836,6 +878,7 @@ impl StateStore {
         paused: bool,
     ) -> anyhow::Result<()> {
         let conn = self.conn()?;
+        let cooldown_seconds = i64::try_from(config.cooldown_seconds)?;
         conn.execute(
             "INSERT OR REPLACE INTO autoscale_config
              (service_id, min_replicas, max_replicas, cpu_target_percent, mem_target_percent, cooldown_seconds, paused)
@@ -846,7 +889,7 @@ impl StateStore {
                 config.max_replicas,
                 config.cpu_target_percent,
                 config.memory_target_percent,
-                config.cooldown_seconds,
+                cooldown_seconds,
                 paused as i32,
             ],
         )?;
@@ -865,13 +908,16 @@ impl StateStore {
 
         let mut rows = stmt.query_map(params![service_id], |row| {
             let paused: i32 = row.get(5)?;
+            let cooldown_seconds: i64 = row.get(4)?;
+            let cooldown_seconds = u64::try_from(cooldown_seconds)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, cooldown_seconds))?;
             Ok((
                 AutoscalingConfig {
                     min_replicas: row.get(0)?,
                     max_replicas: row.get(1)?,
                     cpu_target_percent: row.get(2)?,
                     memory_target_percent: row.get(3)?,
-                    cooldown_seconds: row.get::<_, i64>(4)? as u64,
+                    cooldown_seconds,
                 },
                 paused != 0,
             ))
@@ -1224,6 +1270,350 @@ impl StateStore {
     }
 }
 
+impl StateStore {
+    /// Replicate a node's public WireGuard metadata; the private key is never stored here.
+    pub fn upsert_overlay_peer(&self, peer: &crate::network::OverlayPeer) -> anyhow::Result<()> {
+        crate::network::validate_overlay_peer_metadata(peer)?;
+        let conn = self.conn()?;
+        let revoked: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM overlay_peer_revocations WHERE node_id = ?1)",
+            params![peer.node_id],
+            |row| row.get(0),
+        )?;
+        if revoked {
+            // A replayed or delayed self-registration must never clear an
+            // administrative tombstone. Only OP_RESTORE_OVERLAY_PEER may do so.
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO overlay_peers (node_id, public_key, endpoint) VALUES (?1, ?2, ?3) ON CONFLICT(node_id) DO UPDATE SET public_key=excluded.public_key, endpoint=excluded.endpoint",
+            params![peer.node_id, peer.public_key, peer.endpoint],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_overlay_peer(&self, node_id: u8) -> anyhow::Result<bool> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM overlay_peers WHERE node_id = ?1",
+            params![node_id],
+        )? > 0;
+        tx.execute(
+            "INSERT OR IGNORE INTO overlay_peer_revocations(node_id) VALUES (?1)",
+            params![node_id],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+    pub fn restore_overlay_peer(&self, peer: &crate::network::OverlayPeer) -> anyhow::Result<()> {
+        crate::network::validate_overlay_peer_metadata(peer)?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM overlay_peer_revocations WHERE node_id = ?1",
+            params![peer.node_id],
+        )?;
+        tx.execute(
+            "INSERT INTO overlay_peers(node_id, public_key, endpoint) VALUES (?1, ?2, ?3) ON CONFLICT(node_id) DO UPDATE SET public_key=excluded.public_key, endpoint=excluded.endpoint",
+            params![peer.node_id, peer.public_key, peer.endpoint],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn is_overlay_peer_revoked(&self, node_id: u8) -> anyhow::Result<bool> {
+        let conn = self.conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM overlay_peer_revocations WHERE node_id = ?1)",
+            params![node_id],
+            |row| row.get(0),
+        )?)
+    }
+    pub fn list_revoked_overlay_peer_ids(&self) -> anyhow::Result<std::collections::HashSet<u8>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT node_id FROM overlay_peer_revocations")?;
+        let ids = stmt.query_map([], |row| row.get(0))?;
+        ids.collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(Into::into)
+    }
+    pub fn raft_applier_cursor(&self) -> anyhow::Result<u64> {
+        let conn = self.conn()?;
+        let index: i64 = conn.query_row(
+            "SELECT log_index FROM raft_applier_cursor WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        u64::try_from(index).map_err(Into::into)
+    }
+    pub fn set_raft_applier_cursor(&self, index: u64) -> anyhow::Result<()> {
+        let index = i64::try_from(index)?;
+        let conn = self.conn()?;
+        conn.execute(
+            "UPDATE raft_applier_cursor SET log_index = MAX(log_index, ?1) WHERE id = 1",
+            params![index],
+        )?;
+        Ok(())
+    }
+
+    /// Clear only tables whose state is materialized from committed Raft
+    /// commands. The caller advances the projection cursor after replay ends.
+    pub fn reset_raft_projection(&self) -> anyhow::Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM task_placements;
+             DELETE FROM secrets;
+             DELETE FROM autoscale_config;
+             DELETE FROM proxy_routes;
+             DELETE FROM overlay_peers;
+             DELETE FROM overlay_peer_revocations;
+             DELETE FROM service_ports;
+             DELETE FROM service_env;
+             DELETE FROM service_volumes;
+             DELETE FROM service_networks;
+             DELETE FROM service_labels;
+             DELETE FROM services;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically replace all Raft-materialized state and its replay cursor.
+    /// The supplied requests must be a validated materialized projection.
+    pub fn restore_raft_projection(
+        &self,
+        cursor: u64,
+        projection: &[(u64, ProjectionRequest)],
+    ) -> anyhow::Result<()> {
+        use rusqlite::Transaction;
+
+        fn insert_service(tx: &Transaction<'_>, spec: &ServiceSpec) -> anyhow::Result<()> {
+            if spec.name.trim().is_empty() || spec.image.trim().is_empty() {
+                anyhow::bail!("snapshot service name and image must not be empty");
+            }
+            tx.execute(
+                "INSERT INTO services (id, name, image, desired_replicas, restart_policy, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![spec.id, spec.name, spec.image, spec.desired_replicas, format!("{:?}", spec.restart_policy), spec.created_at.to_rfc3339(), spec.updated_at.to_rfc3339()],
+            )?;
+            for port in &spec.ports {
+                tx.execute(
+                    "INSERT INTO service_ports (service_id, published, target, protocol) VALUES (?1, ?2, ?3, ?4)",
+                    params![spec.id, port.published, port.target, format!("{:?}", port.protocol)],
+                )?;
+            }
+            for env in &spec.env {
+                tx.execute(
+                    "INSERT INTO service_env (service_id, key, value) VALUES (?1, ?2, ?3)",
+                    params![spec.id, env.key, env.value],
+                )?;
+            }
+            for volume in &spec.volumes {
+                tx.execute(
+                    "INSERT INTO service_volumes (service_id, source, target, read_only) VALUES (?1, ?2, ?3, ?4)",
+                    params![spec.id, volume.source, volume.target, volume.read_only as i32],
+                )?;
+            }
+            for network in &spec.networks {
+                tx.execute(
+                    "INSERT INTO service_networks (service_id, network) VALUES (?1, ?2)",
+                    params![spec.id, network],
+                )?;
+            }
+            for (key, value) in &spec.labels {
+                tx.execute(
+                    "INSERT INTO service_labels (service_id, key, value) VALUES (?1, ?2, ?3)",
+                    params![spec.id, key, value],
+                )?;
+            }
+            Ok(())
+        }
+
+        fn upsert_peer(
+            tx: &Transaction<'_>,
+            peer: &crate::network::OverlayPeer,
+            restore: bool,
+        ) -> anyhow::Result<()> {
+            crate::network::validate_overlay_peer_metadata(peer)?;
+            let node_id = i64::from(peer.node_id);
+            if restore {
+                tx.execute(
+                    "DELETE FROM overlay_peer_revocations WHERE node_id = ?1",
+                    params![node_id],
+                )?;
+            } else {
+                let revoked: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM overlay_peer_revocations WHERE node_id = ?1)",
+                    params![node_id],
+                    |row| row.get(0),
+                )?;
+                if revoked {
+                    return Ok(());
+                }
+            }
+            tx.execute(
+                "INSERT INTO overlay_peers (node_id, public_key, endpoint) VALUES (?1, ?2, ?3) ON CONFLICT(node_id) DO UPDATE SET public_key=excluded.public_key, endpoint=excluded.endpoint",
+                params![node_id, peer.public_key, peer.endpoint],
+            )?;
+            Ok(())
+        }
+
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "DELETE FROM task_placements;
+             DELETE FROM secrets;
+             DELETE FROM autoscale_config;
+             DELETE FROM proxy_routes;
+             DELETE FROM overlay_peers;
+             DELETE FROM overlay_peer_revocations;
+             DELETE FROM services;",
+        )?;
+        let mut pending_placements = None;
+        for (_, req) in projection {
+            match req.operation.as_str() {
+                "restore_projection" => anyhow::bail!("nested snapshot projection is invalid"),
+                "upsert_service" => insert_service(&tx, &serde_json::from_slice(&req.payload)?)?,
+                "upsert_stack" => {
+                    let specs: Vec<ServiceSpec> = serde_json::from_slice(&req.payload)?;
+                    anyhow::ensure!(!specs.is_empty(), "snapshot stack must not be empty");
+                    for spec in &specs {
+                        insert_service(&tx, spec)?;
+                    }
+                }
+                "delete_service" => {
+                    tx.execute(
+                        "DELETE FROM services WHERE id = ?1 OR name = ?1",
+                        params![req.service_id],
+                    )?;
+                }
+                "scale" => {
+                    let value: serde_json::Value = serde_json::from_slice(&req.payload)?;
+                    let replicas = value
+                        .get("replicas")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("snapshot scale payload missing replicas")
+                        })?;
+                    let replicas = i64::try_from(replicas)?;
+                    tx.execute(
+                        "UPDATE services SET desired_replicas = ?1 WHERE id = ?2 OR name = ?2",
+                        params![replicas, req.service_id],
+                    )?;
+                }
+                "set_placements" => {
+                    pending_placements =
+                        Some(serde_json::from_slice::<Vec<TaskPlacement>>(&req.payload)?);
+                }
+                "set_secret" => {
+                    let value: serde_json::Value = serde_json::from_slice(&req.payload)?;
+                    let encrypted = value
+                        .get("encrypted_value")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("snapshot secret payload missing encrypted_value")
+                        })?;
+                    let now = Utc::now().to_rfc3339();
+                    tx.execute(
+                        "INSERT INTO secrets (name, encrypted_value, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                        params![req.service_id, encrypted, now, now],
+                    )?;
+                }
+                "set_autoscale" => {
+                    let value: serde_json::Value = serde_json::from_slice(&req.payload)?;
+                    let config: AutoscalingConfig = serde_json::from_value(
+                        value
+                            .get("config")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    )?;
+                    let paused = value
+                        .get("paused")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let cooldown_seconds = i64::try_from(config.cooldown_seconds)?;
+                    tx.execute(
+                        "INSERT INTO autoscale_config (service_id, min_replicas, max_replicas, cpu_target_percent, mem_target_percent, cooldown_seconds, paused) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![req.service_id, config.min_replicas, config.max_replicas, config.cpu_target_percent, config.memory_target_percent, cooldown_seconds, paused as i32],
+                    )?;
+                }
+                "save_proxy_route" => {
+                    let value: serde_json::Value = serde_json::from_slice(&req.payload)?;
+                    let domain = value
+                        .get("domain")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| anyhow::anyhow!("snapshot route missing domain"))?;
+                    let port = value
+                        .get("target_port")
+                        .and_then(serde_json::Value::as_u64)
+                        .filter(|port| *port <= u16::MAX as u64)
+                        .ok_or_else(|| anyhow::anyhow!("snapshot route has invalid target_port"))?;
+                    let port = i64::try_from(port)?;
+                    let service = value
+                        .get("service_name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(&req.service_id);
+                    let tls = value
+                        .get("tls")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    tx.execute(
+                        "INSERT INTO proxy_routes (domain, target_port, service_name, tls) VALUES (?1, ?2, ?3, ?4)",
+                        params![domain, port, service, tls as i32],
+                    )?;
+                }
+                "upsert_overlay_peer" | "restore_overlay_peer" => {
+                    let peer: crate::network::OverlayPeer = serde_json::from_slice(&req.payload)?;
+                    upsert_peer(&tx, &peer, req.operation == "restore_overlay_peer")?;
+                }
+                "delete_overlay_peer" => {
+                    let node_id = req.service_id.parse::<u8>()?;
+                    tx.execute(
+                        "DELETE FROM overlay_peers WHERE node_id = ?1",
+                        params![node_id],
+                    )?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO overlay_peer_revocations (node_id) VALUES (?1)",
+                        params![node_id],
+                    )?;
+                }
+                other => anyhow::bail!("unsupported snapshot projection operation: {other}"),
+            }
+        }
+        if let Some(placements) = pending_placements {
+            for placement in placements {
+                let node_id = i64::try_from(placement.node_id)
+                    .map_err(|_| anyhow::anyhow!("snapshot node ID is out of range"))?;
+                tx.execute(
+                    "INSERT INTO task_placements (service_id, replica_seq, node_id) VALUES (?1, ?2, ?3)",
+                    params![placement.service_id, placement.replica_seq, node_id],
+                )?;
+            }
+        }
+        let cursor =
+            i64::try_from(cursor).map_err(|_| anyhow::anyhow!("snapshot cursor out of range"))?;
+        tx.execute(
+            "UPDATE raft_applier_cursor SET log_index = ?1 WHERE id = 1",
+            params![cursor],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_overlay_peers(&self) -> anyhow::Result<Vec<crate::network::OverlayPeer>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT node_id, public_key, endpoint FROM overlay_peers ORDER BY node_id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(crate::network::OverlayPeer {
+                node_id: row.get(0)?,
+                public_key: row.get(1)?,
+                endpoint: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1234,6 +1624,51 @@ mod tests {
         let db = dir.path().join("test.db");
         let store = StateStore::new(db.to_str().unwrap()).unwrap();
         (store, dir.keep())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sqlite_database_and_sidecars_are_owner_only_and_database_symlinks_are_rejected() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let db = dir.path().join("state.db");
+        let store = StateStore::new(db.to_str().unwrap()).unwrap();
+        store
+            .create_service(&make_spec("secure", "nginx", 1))
+            .unwrap();
+        crate::secure_fs::secure_sqlite_files(&db).unwrap();
+        assert_eq!(
+            std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777,
+            0o755,
+            "SQLite hardening must not chmod a caller-owned parent directory"
+        );
+        let metadata = std::fs::metadata(&db).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{}", db.display(), suffix));
+            if sidecar.exists() {
+                let metadata = std::fs::metadata(sidecar).unwrap();
+                assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+                assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+            }
+        }
+        drop(store);
+
+        let target = dir.path().join("target.db");
+        std::fs::write(&target, b"keep").unwrap();
+        let alias = dir.path().join("alias.db");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(StateStore::new(alias.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"keep");
+
+        let wal_target = dir.path().join("wal-target");
+        std::fs::write(&wal_target, b"untouched").unwrap();
+        let wal_db = dir.path().join("preflight.db");
+        std::os::unix::fs::symlink(&wal_target, dir.path().join("preflight.db-wal")).unwrap();
+        assert!(StateStore::new(wal_db.to_str().unwrap()).is_err());
+        assert_eq!(std::fs::read(wal_target).unwrap(), b"untouched");
     }
 
     fn make_spec(name: &str, image: &str, replicas: u32) -> ServiceSpec {
@@ -1399,6 +1834,49 @@ mod tests {
     }
 
     #[test]
+    fn autoscale_cooldown_rejects_negative_and_checks_sqlite_integer_bounds() {
+        let (store, dir) = setup_store();
+        let spec = make_spec("autoscale-bounds", "nginx", 1);
+        store.create_service(&spec).unwrap();
+
+        let config = |cooldown_seconds| AutoscalingConfig {
+            min_replicas: 0,
+            max_replicas: 1,
+            cpu_target_percent: None,
+            memory_target_percent: None,
+            cooldown_seconds,
+        };
+
+        for value in [0, i64::MAX as u64] {
+            store
+                .set_autoscale(&spec.id, &config(value), false)
+                .unwrap();
+            assert_eq!(
+                store
+                    .get_autoscale(&spec.id)
+                    .unwrap()
+                    .unwrap()
+                    .0
+                    .cooldown_seconds,
+                value
+            );
+        }
+        assert!(store
+            .set_autoscale(&spec.id, &config((i64::MAX as u64) + 1), false)
+            .is_err());
+
+        let conn = store.conn().unwrap();
+        conn.execute(
+            "UPDATE autoscale_config SET cooldown_seconds = -1 WHERE service_id = ?1",
+            params![spec.id],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(store.get_autoscale(&spec.id).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_pause_autoscale() {
         let (store, dir) = setup_store();
         let spec = make_spec("pause-test", "nginx", 1);
@@ -1519,5 +1997,245 @@ mod tests {
         assert!(store.list_services().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_peer_metadata_is_upserted_sorted_and_deleted_idempotently() {
+        let (store, dir) = setup_store();
+        let peer = crate::network::OverlayPeer {
+            node_id: 2,
+            public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            endpoint: "[2001:db8::2]:51820".into(),
+        };
+        store.upsert_overlay_peer(&peer).unwrap();
+        store.upsert_overlay_peer(&peer).unwrap();
+        assert_eq!(store.list_overlay_peers().unwrap(), vec![peer.clone()]);
+        assert!(store.delete_overlay_peer(2).unwrap());
+        assert!(!store.delete_overlay_peer(2).unwrap());
+        assert!(store.list_overlay_peers().unwrap().is_empty());
+        assert!(store.is_overlay_peer_revoked(2).unwrap());
+        // Delayed bootstrap/self-registration cannot undo a revocation.
+        store.upsert_overlay_peer(&peer).unwrap();
+        assert!(store.list_overlay_peers().unwrap().is_empty());
+        assert!(store.is_overlay_peer_revoked(2).unwrap());
+        store.restore_overlay_peer(&peer).unwrap();
+        assert!(!store.is_overlay_peer_revoked(2).unwrap());
+        assert_eq!(store.list_overlay_peers().unwrap(), vec![peer]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn raft_applier_cursor_is_durable_and_monotonic() {
+        let (store, dir) = setup_store();
+        assert_eq!(store.raft_applier_cursor().unwrap(), 0);
+        store.set_raft_applier_cursor(12).unwrap();
+        store.set_raft_applier_cursor(7).unwrap();
+        assert_eq!(store.raft_applier_cursor().unwrap(), 12);
+        drop(store);
+        let db = dir.join("test.db");
+        let reopened = StateStore::new(db.to_str().unwrap()).unwrap();
+        assert_eq!(reopened.raft_applier_cursor().unwrap(), 12);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_open_hardening_preserves_wal_shm_mapping_and_locks_with_readonly_reader() {
+        use rusqlite::OpenFlags;
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Ok(child_db) = std::env::var("SPARROW_TEST_WAL_RO_DB") {
+            let expected_svc = std::env::var("SPARROW_TEST_WAL_RO_SVC").unwrap();
+            let conn = Connection::open_with_flags(
+                &child_db,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .unwrap();
+            let n: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM services WHERE name=?1",
+                    [&expected_svc],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let shm_path = dir.path().join("state.db-shm");
+
+        let store = StateStore::new(db_path.to_str().unwrap()).unwrap();
+        store
+            .upsert_service(&make_spec("wal-lock-test", "nginx", 1))
+            .unwrap();
+
+        assert!(
+            shm_path.exists(),
+            "WAL -shm sidecar must exist while DB is open"
+        );
+        let shm_len_before = std::fs::metadata(&shm_path).unwrap().len();
+        assert!(
+            shm_len_before >= 32_768,
+            "expected full SQLite WAL -shm index mapping, got {shm_len_before} bytes"
+        );
+
+        // Widen permissions transiently to verify post-open hardening restores 0600
+        // without opening/closing the live SQLite FDs or dropping POSIX fcntl locks.
+        std::fs::set_permissions(&shm_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        crate::secure_fs::secure_sqlite_files_post_open(&db_path).unwrap();
+        let mode = std::fs::metadata(&shm_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let ro_conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        let count: i64 = ro_conn
+            .query_row(
+                "SELECT COUNT(*) FROM services WHERE name='wal-lock-test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(ro_conn);
+
+        // Also test from a distinct child OS process so POSIX fcntl DMS lock contention is exercised.
+        let child_status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::tests::post_open_hardening_preserves_wal_shm_mapping_and_locks_with_readonly_reader",
+            ])
+            .env("SPARROW_TEST_WAL_RO_DB", &db_path)
+            .env("SPARROW_TEST_WAL_RO_SVC", "wal-lock-test")
+            .status()
+            .unwrap();
+        assert!(child_status.success());
+
+        let shm_len_after = std::fs::metadata(&shm_path).unwrap().len();
+        assert!(
+            shm_len_after >= 32_768,
+            "WAL -shm index must not be truncated while primary connection holds locks (got {shm_len_after} bytes)"
+        );
+        store
+            .upsert_service(&make_spec("wal-lock-test-2", "redis", 1))
+            .unwrap();
+        assert_eq!(store.list_services().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn state_store_rejects_hardlinks_and_unattached_sidecar_swap_and_survives_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let priv_dir = dir.path().join("private");
+        crate::secure_fs::ensure_private_directory(&priv_dir).unwrap();
+        let db_path = priv_dir.join("state.db");
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, b"victim-data").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // 1. Live StateStore creates DB + WAL + SHM cleanly; swapping -wal on disk with an unrelated
+        // 1-link file or hardlink is refused by inode verification without touching victim permissions.
+        {
+            let store = StateStore::new(db_path.to_str().unwrap()).unwrap();
+            store
+                .upsert_service(&make_spec("svc-restart", "nginx", 1))
+                .unwrap();
+
+            let pre_ids = crate::secure_fs::secure_sqlite_files_with_identity(&db_path).unwrap();
+            let wal_path = priv_dir.join("state.db-wal");
+            let saved_wal = std::fs::read(&wal_path).unwrap();
+            let rogue_wal = dir.path().join("rogue-wal");
+            std::fs::write(&rogue_wal, b"rogue-1link-wal").unwrap();
+            std::fs::set_permissions(&rogue_wal, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::rename(&rogue_wal, &wal_path).unwrap();
+            assert!(
+                crate::secure_fs::secure_sqlite_files_post_open_with_identity(
+                    &db_path,
+                    Some(&pre_ids)
+                )
+                .is_err(),
+                "replaced -wal inode must be rejected cleanly"
+            );
+            assert_eq!(
+                std::fs::metadata(&wal_path).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+            // Restore original WAL so clean drop checkpoints safely.
+            std::fs::write(&wal_path, saved_wal).unwrap();
+            crate::secure_fs::secure_sqlite_files(&db_path).unwrap();
+        }
+
+        // 2. Hardlinked sidecar on disk prevents restart without modifying victim permissions.
+        let shm_path = priv_dir.join("state.db-shm");
+        let _ = std::fs::remove_file(&shm_path);
+        std::fs::hard_link(&victim, &shm_path).unwrap();
+        assert!(StateStore::new(db_path.to_str().unwrap()).is_err());
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        std::fs::remove_file(&shm_path).unwrap();
+
+        // 3. Clean restart succeeds, keeps 0600 on all SQLite files, and retains WAL locks against child reader.
+        let restarted = StateStore::new(db_path.to_str().unwrap()).unwrap();
+        assert_eq!(restarted.list_services().unwrap().len(), 1);
+        for suffix in ["", "-wal", "-shm"] {
+            let p = priv_dir.join(format!("state.db{suffix}"));
+            assert!(p.exists());
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let child_status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::tests::post_open_hardening_preserves_wal_shm_mapping_and_locks_with_readonly_reader",
+            ])
+            .env("SPARROW_TEST_WAL_RO_DB", &db_path)
+            .env("SPARROW_TEST_WAL_RO_SVC", "svc-restart")
+            .status()
+            .unwrap();
+        assert!(child_status.success());
+        assert!(std::fs::metadata(&shm_path).unwrap().len() >= 32_768);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn state_store_rejects_duplicate_in_process_open_without_dropping_wal_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let priv_dir = dir.path().join("private");
+        crate::secure_fs::ensure_private_directory(&priv_dir).unwrap();
+        let db_path = priv_dir.join("state.db");
+        let shm_path = priv_dir.join("state.db-shm");
+
+        let store = StateStore::new(db_path.to_str().unwrap()).unwrap();
+        store
+            .upsert_service(&make_spec("wal-lock-test", "nginx", 1))
+            .unwrap();
+        assert!(std::fs::metadata(&shm_path).unwrap().len() >= 32_768);
+
+        assert!(StateStore::new(db_path.to_str().unwrap()).is_err());
+
+        let child_status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "state::tests::post_open_hardening_preserves_wal_shm_mapping_and_locks_with_readonly_reader",
+            ])
+            .env("SPARROW_TEST_WAL_RO_DB", &db_path)
+            .env("SPARROW_TEST_WAL_RO_SVC", "wal-lock-test")
+            .status()
+            .unwrap();
+        assert!(child_status.success());
+        assert!(std::fs::metadata(&shm_path).unwrap().len() >= 32_768);
+        store
+            .upsert_service(&make_spec("svc-after-dup", "redis", 1))
+            .unwrap();
+        assert_eq!(store.list_services().unwrap().len(), 2);
     }
 }

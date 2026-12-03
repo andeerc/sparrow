@@ -1,0 +1,1221 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Sparrow API",
+    "version": "0.12.0",
+    "description": "HTTP API do Sparrow. Base URL padrão: http://127.0.0.1:7443. Se `auth_token` estiver configurado, envie `Authorization: Bearer <token>`. API de cluster Raft é interna e usa mTLS; join-token/join continuam operações da CLI."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:7443",
+      "description": "API local padrão; ajuste host/porta conforme configuração."
+    }
+  ],
+  "tags": [
+    {
+      "name": "Health"
+    },
+    {
+      "name": "Cluster"
+    },
+    {
+      "name": "Services"
+    },
+    {
+      "name": "Stacks"
+    },
+    {
+      "name": "Proxy"
+    },
+    {
+      "name": "Secrets"
+    },
+    {
+      "name": "Autoscale"
+    },
+    {
+      "name": "Alerts"
+    }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Verifica disponibilidade da API",
+        "operationId": "getLegacyHealth",
+        "responses": {
+          "200": {
+            "description": "API disponível",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/status": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Consulta status do cluster",
+        "operationId": "getClusterStatus",
+        "responses": {
+          "200": {
+            "description": "Estado agregado do cluster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/nodes": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Lista nós conhecidos",
+        "operationId": "listClusterNodes",
+        "responses": {
+          "200": {
+            "description": "Nós do cluster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ClusterNode"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/join-token": {
+      "description": "Operação de provisionamento somente via CLI; não há handler HTTP nesta versão.",
+      "x-sparrow-cli-command": "sparrow cluster join-token <node_id> <raft_addr>"
+    },
+    "/api/v1/cluster/join": {
+      "description": "Operação de associação somente via CLI; não há handler HTTP nesta versão.",
+      "x-sparrow-cli-command": "sparrow cluster join <leader_addr> --token <token>"
+    },
+    "/api/v1/services": {
+      "get": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Lista serviços registrados",
+        "operationId": "listServices",
+        "responses": {
+          "200": {
+            "description": "Serviços registrados",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceSummary"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Consulta serviço e containers observados",
+        "operationId": "getService",
+        "responses": {
+          "200": {
+            "description": "Serviço encontrado",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Remove um serviço",
+        "operationId": "deleteService",
+        "responses": {
+          "200": {
+            "description": "Serviço removido",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/scale": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Define o número desejado de réplicas",
+        "operationId": "scaleService",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScaleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Escala atualizada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "updated": {
+                      "type": "boolean"
+                    },
+                    "replicas": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/logs": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "tail",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000,
+            "default": 100
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Obtém logs recentes do serviço",
+        "operationId": "getServiceLogs",
+        "responses": {
+          "200": {
+            "description": "Linhas de log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/stacks": {
+      "get": {
+        "tags": [
+          "Stacks"
+        ],
+        "summary": "Lista stacks e seus serviços",
+        "operationId": "listStacks",
+        "responses": {
+          "200": {
+            "description": "Stacks agrupadas pela label sparrow.stack",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StackSummary"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/stacks/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Stacks"
+        ],
+        "summary": "Cria ou atualiza os serviços da stack",
+        "operationId": "deployStack",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ServiceSpec"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stack aplicada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Stacks"
+        ],
+        "summary": "Remove todos os serviços da stack",
+        "operationId": "deleteStack",
+        "responses": {
+          "200": {
+            "description": "Stack removida",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/proxy/routes": {
+      "get": {
+        "tags": [
+          "Proxy"
+        ],
+        "summary": "Lista rotas de ingress ativas",
+        "operationId": "listProxyRoutes",
+        "responses": {
+          "200": {
+            "description": "Rotas dinâmicas e persistidas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProxyRoute"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Proxy"
+        ],
+        "summary": "Registra rota manual",
+        "operationId": "addProxyRoute",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyRoute"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rota registrada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/api/v1/proxy/routes/{domain}": {
+      "parameters": [
+        {
+          "name": "domain",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "example": "app.example.com"
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "Proxy"
+        ],
+        "summary": "Remove rota manual",
+        "operationId": "deleteProxyRoute",
+        "responses": {
+          "200": {
+            "description": "Rota removida"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/nodes": {
+      "get": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Lista nós (alias legado)",
+        "operationId": "listNodes",
+        "responses": {
+          "200": {
+            "description": "Nós",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ClusterNode"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/nodes/{id}/heartbeat": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Cluster"
+        ],
+        "summary": "Atualiza heartbeat de um nó",
+        "operationId": "heartbeatNode",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeartbeatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Heartbeat aceito",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/autoscale": {
+      "get": {
+        "tags": [
+          "Autoscale"
+        ],
+        "summary": "Lista políticas de autoscaling",
+        "operationId": "listAutoscalePolicies",
+        "responses": {
+          "200": {
+            "description": "Políticas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoscalePolicy"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Autoscale"
+        ],
+        "summary": "Cria ou atualiza política de autoscaling",
+        "operationId": "setAutoscalePolicy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoscalePolicy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Política aplicada"
+          }
+        }
+      }
+    },
+    "/api/v1/autoscale/{service_id}": {
+      "parameters": [
+        {
+          "name": "service_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "tags": [
+          "Autoscale"
+        ],
+        "summary": "Remove política de autoscaling",
+        "operationId": "removeAutoscalePolicy",
+        "responses": {
+          "200": {
+            "description": "Política removida"
+          }
+        }
+      }
+    },
+    "/api/v1/secrets": {
+      "get": {
+        "tags": [
+          "Secrets"
+        ],
+        "summary": "Lista nomes de secrets",
+        "operationId": "listSecrets",
+        "responses": {
+          "200": {
+            "description": "Nomes de secrets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/secrets/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Secrets"
+        ],
+        "summary": "Obtém um secret",
+        "operationId": "getSecret",
+        "responses": {
+          "200": {
+            "description": "Secret encontrado"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Secrets"
+        ],
+        "summary": "Armazena ou atualiza secret",
+        "operationId": "setSecret",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Secret armazenado"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Secrets"
+        ],
+        "summary": "Remove secret",
+        "operationId": "deleteSecret",
+        "responses": {
+          "200": {
+            "description": "Secret removido"
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/channels": {
+      "get": {
+        "tags": [
+          "Alerts"
+        ],
+        "summary": "Lista canais de alerta",
+        "operationId": "listAlertChannels",
+        "responses": {
+          "200": {
+            "description": "Canais",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertChannel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Alerts"
+        ],
+        "summary": "Adiciona canal de alerta",
+        "operationId": "addAlertChannel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertChannel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Canal adicionado"
+          }
+        }
+      }
+    },
+    "/api-docs/openapi.json": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Retorna esta especificação OpenAPI",
+        "operationId": "getOpenApiSpec",
+        "responses": {
+          "200": {
+            "description": "Documento OpenAPI 3.0",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/swagger-ui": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Interface Swagger UI",
+        "operationId": "getSwaggerUi",
+        "responses": {
+          "200": {
+            "description": "Página HTML interativa",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Verifica disponibilidade da API",
+        "operationId": "getLegacyHealth",
+        "responses": {
+          "200": {
+            "description": "API disponível",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services/{id}/logs/stream": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Services"
+        ],
+        "summary": "Abre stream de logs do serviço",
+        "operationId": "streamServiceLogs",
+        "responses": {
+          "200": {
+            "description": "Stream de eventos de log",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Métricas Prometheus",
+        "operationId": "getMetrics",
+        "responses": {
+          "200": {
+            "description": "Texto Prometheus",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/events": {
+      "get": {
+        "tags": [
+          "Alerts"
+        ],
+        "summary": "Lista eventos de alerta",
+        "operationId": "listAlertEvents",
+        "responses": {
+          "200": {
+            "description": "Eventos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertEvent"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opcional; obrigatório quando `auth_token` está configurado no daemon."
+      }
+    },
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "ok"
+          },
+          "version": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ClusterNode": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "addr",
+          "role",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "last_heartbeat": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "containers": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ServiceSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "desired_replicas": {
+            "type": "integer"
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "created_at": {
+            "type": "string"
+          }
+        }
+      },
+      "ServiceSpec": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "image"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          },
+          "desired_replicas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "environment": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ScaleRequest": {
+        "type": "object",
+        "required": [
+          "replicas"
+        ],
+        "properties": {
+          "replicas": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "StackSummary": {
+        "type": "object",
+        "required": [
+          "name",
+          "services"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProxyRoute": {
+        "type": "object",
+        "required": [
+          "domain",
+          "target_port",
+          "service_name"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string"
+          },
+          "target_port": {
+            "type": "integer"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "tls": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "HeartbeatRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "addr",
+          "containers"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "containers": {
+            "type": "integer"
+          }
+        }
+      },
+      "AutoscalePolicy": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "min_replicas",
+          "max_replicas",
+          "cpu_target_percent",
+          "cooldown_seconds",
+          "paused"
+        ],
+        "properties": {
+          "service_id": {
+            "type": "string"
+          },
+          "min_replicas": {
+            "type": "integer"
+          },
+          "max_replicas": {
+            "type": "integer"
+          },
+          "cpu_target_percent": {
+            "type": "number"
+          },
+          "cooldown_seconds": {
+            "type": "integer"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SecretRequest": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "format": "password"
+          }
+        }
+      },
+      "AlertChannel": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "config",
+          "enabled"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AlertEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number"
+          },
+          "threshold": {
+            "type": "number"
+          },
+          "operator": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Entrada inválida"
+      },
+      "NotFound": {
+        "description": "Recurso não encontrado"
+      },
+      "Unavailable": {
+        "description": "Dependência indisponível"
+      }
+    }
+  }
+}

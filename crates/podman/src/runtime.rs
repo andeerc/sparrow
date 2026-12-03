@@ -17,6 +17,7 @@ pub struct ManagedContainer {
 pub struct PodmanRuntime {
     rootless: bool,
     socket_path: Option<String>,
+    default_network: Option<String>,
 }
 
 impl PodmanRuntime {
@@ -24,11 +25,18 @@ impl PodmanRuntime {
         Self {
             rootless,
             socket_path: None,
+            default_network: None,
         }
     }
 
     pub fn with_socket(mut self, path: &str) -> Self {
         self.socket_path = Some(path.to_string());
+        self
+    }
+
+    /// Attach managed containers to an additional daemon-managed network.
+    pub fn with_default_network(mut self, network: Option<&str>) -> Self {
+        self.default_network = network.map(str::to_owned);
         self
     }
 
@@ -89,7 +97,7 @@ impl PodmanRuntime {
                 .arg(format!("{}:{}{}", vol.source, vol.target, mode));
         }
 
-        for net in networks {
+        for net in container_networks(networks, self.default_network.as_deref()) {
             cmd.arg("--network").arg(net);
         }
 
@@ -377,6 +385,19 @@ impl PodmanRuntime {
     }
 }
 
+fn container_networks<'a>(
+    networks: &'a [String],
+    default_network: Option<&'a str>,
+) -> Vec<&'a str> {
+    let mut selected: Vec<&str> = networks.iter().map(String::as_str).collect();
+    if let Some(default) = default_network {
+        if !selected.contains(&default) {
+            selected.push(default);
+        }
+    }
+    selected
+}
+
 /// Parse the tab-separated output returned by `list_managed_containers`.
 fn parse_managed_containers(output: &str) -> Vec<ManagedContainer> {
     output
@@ -465,7 +486,24 @@ fn podman_label_name(key: &str) -> String {
 mod label_tests {
     use std::collections::HashMap;
 
-    use super::{build_podman_labels, parse_managed_containers};
+    use super::{build_podman_labels, container_networks, parse_managed_containers};
+
+    #[test]
+    fn adds_default_overlay_network_without_duplicate_attachment() {
+        let declared = vec!["backend-net".to_string(), "sparrow-overlay".to_string()];
+        assert_eq!(
+            container_networks(&declared, Some("sparrow-overlay")),
+            vec!["backend-net", "sparrow-overlay"]
+        );
+        assert_eq!(
+            container_networks(&["backend-net".to_string()], Some("sparrow-overlay")),
+            vec!["backend-net", "sparrow-overlay"]
+        );
+        assert_eq!(
+            container_networks(&declared, None),
+            vec!["backend-net", "sparrow-overlay"]
+        );
+    }
 
     #[test]
     fn parses_managed_container_rows_from_podman_output() {
